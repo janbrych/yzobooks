@@ -17,18 +17,22 @@ import {
   isMembershipActive,
   isOverdue,
   isSameTitle,
+  lateFee,
   loanDueDate,
+  loanFine,
   matchesQuery,
   membershipExpiry,
   membershipState,
   needsApproval,
   parseLayout,
   renewBlocker,
+  renewalState,
   renewedDueDate,
   sanitizeCatalogBook,
   sanitizeLayout,
   sanitizeLibraryInput,
   sortLoans,
+  unpaidFines,
   type CatalogBook,
   type LibraryDetail,
   type LibrarySummary,
@@ -36,6 +40,7 @@ import {
   type MemberRow,
   type MembershipInfo,
   type MembershipStatus,
+  type MyLibrary,
 } from '@/lib/lending';
 
 const HISTORY_MS = 90 * DAY_MS;
@@ -43,14 +48,23 @@ const HISTORY_MS = 90 * DAY_MS;
 const LAYOUT_MAX_CHARS = 200_000;
 
 type Tx = Prisma.TransactionClient;
-type UserName = Pick<User, 'name' | 'email'>;
+type UserName = Pick<User, 'name' | 'email'> & { className?: string | null };
 
 export const displayName = (u: UserName) => u.name?.trim() || u.email.split('@')[0];
+// Librarians tell readers apart by class too: "Jan Novák · 7.B".
+const readerName = (u: UserName) => (u.className?.trim() ? `${displayName(u)} · ${u.className.trim()}` : displayName(u));
+const readerSelect = { select: { name: true, email: true, className: true } } as const;
 
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
 
 function toMembershipInfo(m: Membership): MembershipInfo {
-  return { id: m.id, status: m.status as MembershipStatus, validUntil: iso(m.validUntil), createdAt: m.createdAt.toISOString() };
+  return {
+    id: m.id,
+    status: m.status as MembershipStatus,
+    validUntil: iso(m.validUntil),
+    createdAt: m.createdAt.toISOString(),
+    renewalRequestedAt: iso(m.renewalRequestedAt),
+  };
 }
 
 type LibraryWithCounts = Library & {
@@ -80,6 +94,8 @@ function toSummary(lib: LibraryWithCounts, userId: string): LibrarySummary {
     membershipFee: lib.membershipFee,
     membershipMonths: lib.membershipMonths,
     requiresApproval: lib.requiresApproval,
+    lateFeePerDay: lib.lateFeePerDay,
+    lateFeeCap: lib.lateFeeCap,
     ownerName: displayName(lib.owner),
     isOwner: lib.ownerId === userId,
     membership: m ? toMembershipInfo(m) : null,
@@ -103,7 +119,10 @@ function toLoanInfo(loan: Loan & { libraryBook: LibraryBook; library: Library; u
     maxRenewals: loan.library.maxRenewals,
     loanDays: loan.library.loanDays,
     returnedAt: iso(loan.returnedAt),
-    ...(loan.user ? { borrowerName: displayName(loan.user) } : {}),
+    ...(loan.user ? { borrowerName: readerName(loan.user) } : {}),
+    fine: loanFine(loan, loan.library),
+    finePaid: loan.finePaidAt !== null,
+    lateFeePerDay: loan.library.lateFeePerDay,
   };
 }
 
@@ -165,26 +184,30 @@ export async function getLibraryDetail(userId: string, id: string): Promise<Libr
     myActiveLoans: lib.books.reduce((n, b) => n + b.loans.filter((l) => l.userId === userId).length, 0),
   };
   if (summary.isOwner) {
-    const [memberships, loans] = await Promise.all([
-      prisma.membership.findMany({ where: { libraryId: id }, include: { user: { select: { name: true, email: true } } } }),
+    const [memberships, loans, owing] = await Promise.all([
+      prisma.membership.findMany({ where: { libraryId: id }, include: { user: readerSelect } }),
       prisma.loan.findMany({
         where: { libraryId: id, returnedAt: null },
-        include: { libraryBook: true, library: true, user: { select: { name: true, email: true } } },
+        include: { libraryBook: true, library: true, user: readerSelect },
       }),
+      // Late fees on books already back, not paid yet.
+      prisma.loan.findMany({ where: { libraryId: id, returnedAt: { not: null }, fine: { gt: 0 }, finePaidAt: null } }),
     ]);
     detail.members = memberships
       .map(
         (m): MemberRow => ({
           id: m.id,
-          userName: m.userId === userId ? `${displayName(m.user)} (ty)` : displayName(m.user),
+          userName: m.userId === userId ? `${readerName(m.user)} (ty)` : readerName(m.user),
           status: m.status as MembershipStatus,
           validUntil: iso(m.validUntil),
           createdAt: m.createdAt.toISOString(),
           activeLoans: loans.filter((l) => l.userId === m.userId).length,
+          unpaidFines: unpaidFines([...loans, ...owing].filter((l) => l.userId === m.userId), lib),
+          renewalRequested: m.renewalRequestedAt !== null,
         })
       )
       .sort(compareMembers);
-    detail.loans = sortLoans(loans.map(toLoanInfo));
+    detail.loans = sortLoans(loans.map((l) => toLoanInfo(l)));
   }
   return detail;
 }
@@ -242,7 +265,7 @@ export async function approveMember(userId: string, libraryId: string, membershi
     const lib = await ownedLibrary(tx, userId, libraryId);
     const m = await libraryMembership(tx, libraryId, membershipId);
     const validUntil = membershipExpiry(lib, new Date(), m.status === 'ACTIVE' ? m.validUntil : null);
-    await tx.membership.update({ where: { id: m.id }, data: { status: 'ACTIVE', validUntil } });
+    await tx.membership.update({ where: { id: m.id }, data: { status: 'ACTIVE', validUntil, renewalRequestedAt: null } });
   });
 }
 
@@ -337,10 +360,11 @@ export async function borrowBook(userId: string, libraryId: string, bookId: stri
     const codeProblem = borrowCodeProblem(book, typeof code === 'string' ? code : null);
     if (codeProblem) throw new LendingError(codeProblem, 422);
     const now = new Date();
-    const [membership, bookLoans, mine] = await Promise.all([
+    const [membership, bookLoans, mine, owing] = await Promise.all([
       tx.membership.findUnique({ where: { libraryId_userId: { libraryId, userId } } }),
       tx.loan.findMany({ where: { libraryBookId: bookId, returnedAt: null } }),
       tx.loan.findMany({ where: { libraryId, userId, returnedAt: null } }),
+      tx.loan.findMany({ where: { libraryId, userId, returnedAt: { not: null }, fine: { gt: 0 }, finePaidAt: null } }),
     ]);
     const blocker = borrowBlocker({
       membership: membershipState(membership, now),
@@ -349,6 +373,7 @@ export async function borrowBook(userId: string, libraryId: string, bookId: stri
       activeLoans: mine.length,
       maxLoans: lib.maxLoans,
       available: availableCopies(book.copies, bookLoans.length),
+      unpaidFines: unpaidFines(owing, lib, now),
     });
     if (blocker) throw new LendingError(blocker, 409);
     const loan = await tx.loan.create({
@@ -366,7 +391,7 @@ export async function myLoans(userId: string): Promise<LoanInfo[]> {
     },
     include: { libraryBook: true, library: true },
   });
-  return sortLoans(loans.map(toLoanInfo));
+  return sortLoans(loans.map((l) => toLoanInfo(l)));
 }
 
 async function loanForUser(tx: Tx, userId: string, loanId: string) {
@@ -402,6 +427,85 @@ export async function renewLoan(userId: string, loanId: string): Promise<LoanInf
 export async function returnLoan(userId: string, loanId: string): Promise<void> {
   await prisma.$transaction(async (tx) => {
     const { loan } = await loanForUser(tx, userId, loanId);
-    if (!loan.returnedAt) await tx.loan.update({ where: { id: loan.id }, data: { returnedAt: new Date() } });
+    if (loan.returnedAt) return;
+    const now = new Date();
+    // The late fee stops growing the moment the book is back.
+    await tx.loan.update({ where: { id: loan.id }, data: { returnedAt: now, fine: lateFee(loan.library, loan.dueAt, now) } });
   });
+}
+
+// The reader asks to extend their membership. Where joining needs no
+// librarian it is extended at once; otherwise the librarian confirms it once
+// the fee is paid (approveMember).
+export async function requestRenewal(userId: string, libraryId: string): Promise<MembershipInfo> {
+  return prisma.$transaction(async (tx) => {
+    const lib = await findLibrary(tx, libraryId);
+    const m = await tx.membership.findUnique({ where: { libraryId_userId: { libraryId, userId } } });
+    const now = new Date();
+    const state = renewalState(m, now);
+    if (!m || state === 'none') throw new LendingError('Tohle členství se neprodlužuje.', 409);
+    if (state === 'early') throw new LendingError('Prodloužit půjde v posledním měsíci členství.', 409);
+    if (state === 'requested') return toMembershipInfo(m);
+    const data =
+      !needsApproval(lib) || lib.ownerId === userId
+        ? { validUntil: membershipExpiry(lib, now, m.validUntil), renewalRequestedAt: null }
+        : { renewalRequestedAt: now };
+    return toMembershipInfo(await tx.membership.update({ where: { id: m.id }, data }));
+  });
+}
+
+// Librarian: the reader paid their late fees for books already back.
+export async function settleFines(userId: string, libraryId: string, membershipId: string): Promise<void> {
+  await prisma.$transaction(async (tx) => {
+    await ownedLibrary(tx, userId, libraryId);
+    const m = await libraryMembership(tx, libraryId, membershipId);
+    await tx.loan.updateMany({
+      where: { libraryId, userId: m.userId, returnedAt: { not: null }, fine: { gt: 0 }, finePaidAt: null },
+      data: { finePaidAt: new Date() },
+    });
+  });
+}
+
+// Libraries the reader belongs to or runs, with what they owe each.
+export async function myLibraries(userId: string): Promise<MyLibrary[]> {
+  const now = new Date();
+  const libraries = await prisma.library.findMany({
+    where: { OR: [{ ownerId: userId }, { memberships: { some: { userId } } }] },
+    include: summaryInclude(userId),
+  });
+  const loans = await prisma.loan.findMany({
+    where: { userId, libraryId: { in: libraries.map((l) => l.id) }, OR: [{ returnedAt: null }, { fine: { gt: 0 }, finePaidAt: null }] },
+  });
+  return libraries
+    .map((lib): MyLibrary => {
+      const mine = loans.filter((l) => l.libraryId === lib.id);
+      const out = mine.filter((l) => !l.returnedAt);
+      return {
+        ...toSummary(lib, userId),
+        activeLoans: out.length,
+        overdueLoans: out.filter((l) => isOverdue(l, now)).length,
+        unpaidFines: unpaidFines(mine, lib, now),
+      };
+    })
+    .sort(compareLibraries);
+}
+
+export interface ReaderProfile {
+  name: string;
+  email: string;
+  className: string | null;
+}
+
+export async function getProfile(userId: string): Promise<ReaderProfile> {
+  const user = await prisma.user.findUnique({ where: { id: userId } });
+  if (!user) throw new LendingError('Účet nenalezen.', 404);
+  return { name: displayName(user), email: user.email, className: user.className };
+}
+
+export async function updateProfile(userId: string, input: Record<string, unknown>): Promise<ReaderProfile> {
+  const clean = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().replace(/\s+/g, ' ').slice(0, max) : '');
+  const name = clean(input.name, 60);
+  if (!name) throw new LendingError('Profil musí mít jméno.');
+  const user = await prisma.user.update({ where: { id: userId }, data: { name, className: clean(input.className, 30) || null } });
+  return { name: displayName(user), email: user.email, className: user.className };
 }

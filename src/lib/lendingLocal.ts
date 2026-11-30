@@ -15,18 +15,23 @@ import {
   borrowBlocker,
   isMembershipActive,
   isOverdue,
+  lateFee,
   loanDueDate,
+  loanFine,
   matchesQuery,
   membershipExpiry,
   membershipState,
   needsApproval,
   renewBlocker,
+  renewalState,
   renewedDueDate,
   sanitizeCatalogBook,
   sanitizeLayout,
   sanitizeLibraryInput,
   sortLoans,
+  unpaidFines,
   DAY_MS,
+  DEFAULT_RULES,
   EMPTY_LAYOUT,
   type CatalogBook,
   type CatalogBookInput,
@@ -38,6 +43,7 @@ import {
   type MemberRow,
   type MembershipInfo,
   type MembershipStatus,
+  type MyLibrary,
 } from '@/lib/lending';
 import type { LendingBackend } from '@/lib/lendingClient';
 
@@ -79,6 +85,7 @@ interface StoredMembership {
   validUntil: string | null;
   createdAt: string;
   autoApproveAt?: string | null;
+  renewalRequestedAt?: string | null;
 }
 
 interface StoredLoan {
@@ -91,6 +98,8 @@ interface StoredLoan {
   dueAt: string;
   renewals: number;
   returnedAt: string | null;
+  fine?: number;
+  finePaidAt?: string | null;
 }
 
 export interface LocalLendingState {
@@ -211,6 +220,8 @@ export function createDemoState(now: Date): LocalLendingState {
       membershipFee: 0,
       membershipMonths: 10,
       requiresApproval: false,
+      lateFeePerDay: 1,
+      lateFeeCap: 20,
       ownerId: 'demo_librarian_school',
       ownerName: 'pí uč. Nováková',
       createdAt: iso(-200),
@@ -229,6 +240,8 @@ export function createDemoState(now: Date): LocalLendingState {
       membershipFee: 120,
       membershipMonths: 12,
       requiresApproval: true,
+      lateFeePerDay: 3,
+      lateFeeCap: 90,
       ownerId: 'demo_librarian_city',
       ownerName: 'Knihovna Horní Lhota',
       createdAt: iso(-400),
@@ -275,11 +288,20 @@ export function createDemoState(now: Date): LocalLendingState {
   };
 }
 
-// Demo libraries saved before they had ISBNs and bookcases get them, without
-// touching anything the user did there.
+const DEMO_LATE_FEES: Record<string, [number, number]> = { [DEMO_SCHOOL]: [1, 20], [DEMO_CITY]: [3, 90] };
+
+// Demo libraries saved before they had ISBNs, bookcases and late fees get
+// them, without touching anything the user did there. Libraries founded
+// before late fees existed charge none.
 function upgradeDemo(state: LocalLendingState): boolean {
   let changed = false;
   for (const lib of state.libraries) {
+    if (lib.lateFeePerDay === undefined) {
+      const demo = DEMO_LATE_FEES[lib.id];
+      lib.lateFeePerDay = demo?.[0] ?? DEFAULT_RULES.lateFeePerDay;
+      lib.lateFeeCap = demo?.[1] ?? DEFAULT_RULES.lateFeeCap;
+      changed = true;
+    }
     if (lib.isDemo && !lib.layout && DEMO_LAYOUTS[lib.id]) {
       lib.layout = DEMO_LAYOUTS[lib.id];
       changed = true;
@@ -325,6 +347,20 @@ export class LocalLending implements LendingBackend {
         m.autoApproveAt = null;
         changed = true;
       }
+      // Demo librarians also confirm that a renewal was paid.
+      const lib = state.libraries.find((l) => l.id === m.libraryId);
+      if (lib?.isDemo && m.renewalRequestedAt && new Date(m.renewalRequestedAt).getTime() + DEMO_APPROVAL_MS <= now.getTime()) {
+        m.validUntil = membershipExpiry(lib, now, m.validUntil)?.toISOString() ?? null;
+        m.renewalRequestedAt = null;
+        changed = true;
+      }
+    }
+    // A renamed profile shows under its new name in the libraries it uses.
+    for (const row of [...state.memberships, ...state.loans]) {
+      if (row.userId === this.userId && row.userName !== this.userName) {
+        row.userName = this.userName;
+        changed = true;
+      }
     }
     if (changed) this.storage.save(state);
     return state;
@@ -356,7 +392,7 @@ export class LocalLending implements LendingBackend {
 
   private summary(state: LocalLendingState, lib: StoredLibrary): LibrarySummary {
     const m = this.myMembership(state, lib.id);
-    const { id, name, city, address, description, loanDays, maxRenewals, maxLoans, membershipFee, membershipMonths, requiresApproval } = lib;
+    const { id, name, city, address, description, loanDays, maxRenewals, maxLoans, membershipFee, membershipMonths, requiresApproval, lateFeePerDay, lateFeeCap } = lib;
     return {
       id,
       name,
@@ -369,6 +405,8 @@ export class LocalLending implements LendingBackend {
       membershipFee,
       membershipMonths,
       requiresApproval,
+      lateFeePerDay,
+      lateFeeCap,
       ownerName: lib.ownerName,
       isOwner: lib.ownerId === this.userId,
       isDemo: Boolean(lib.isDemo),
@@ -396,7 +434,15 @@ export class LocalLending implements LendingBackend {
       loanDays: lib?.loanDays ?? 0,
       returnedAt: loan.returnedAt,
       ...(withBorrower ? { borrowerName: loan.userName } : {}),
+      fine: lib ? loanFine(loan, lib, this.now()) : 0,
+      finePaid: Boolean(loan.finePaidAt),
+      lateFeePerDay: lib?.lateFeePerDay ?? 0,
     };
+  }
+
+  // Late fees a reader owes one library: books back but unpaid, and books still out.
+  private owed(state: LocalLendingState, lib: StoredLibrary, userId: string): number {
+    return unpaidFines(state.loans.filter((l) => l.libraryId === lib.id && l.userId === userId), lib, this.now());
   }
 
   async listLibraries(query: string): Promise<LibrarySummary[]> {
@@ -448,6 +494,8 @@ export class LocalLending implements LendingBackend {
             validUntil: m.validUntil,
             createdAt: m.createdAt,
             activeLoans: libraryLoans.filter((l) => l.userId === m.userId).length,
+            unpaidFines: this.owed(state, lib, m.userId),
+            renewalRequested: Boolean(m.renewalRequestedAt),
           })
         )
         .sort(compareMembers);
@@ -538,7 +586,57 @@ export class LocalLending implements LendingBackend {
     m.validUntil = membershipExpiry(lib, now, m.status === 'ACTIVE' ? m.validUntil : null)?.toISOString() ?? null;
     m.status = 'ACTIVE';
     m.autoApproveAt = null;
+    m.renewalRequestedAt = null;
     this.write(state);
+  }
+
+  async requestRenewal(libraryId: string): Promise<MembershipInfo> {
+    const state = this.read();
+    const lib = this.library(state, libraryId);
+    const m = this.myMembership(state, libraryId);
+    const now = this.now();
+    const renewal = renewalState(m, now);
+    if (!m || renewal === 'none') throw new LendingError('Tohle členství se neprodlužuje.', 409);
+    if (renewal === 'early') throw new LendingError('Prodloužit půjde v posledním měsíci členství.', 409);
+    if (renewal === 'open') {
+      if (!needsApproval(lib) || lib.ownerId === this.userId) {
+        m.validUntil = membershipExpiry(lib, now, m.validUntil)?.toISOString() ?? null;
+        m.renewalRequestedAt = null;
+      } else {
+        m.renewalRequestedAt = now.toISOString();
+      }
+      this.write(state);
+    }
+    return toMembershipInfo(m);
+  }
+
+  async settleFines(libraryId: string, membershipId: string): Promise<void> {
+    const state = this.read();
+    this.ownedLibrary(state, libraryId);
+    const m = state.memberships.find((x) => x.id === membershipId && x.libraryId === libraryId);
+    if (!m) throw new LendingError('Člen nenalezen.', 404);
+    const now = this.now().toISOString();
+    for (const loan of state.loans) {
+      if (loan.libraryId === libraryId && loan.userId === m.userId && loan.returnedAt && (loan.fine ?? 0) > 0 && !loan.finePaidAt) loan.finePaidAt = now;
+    }
+    this.write(state);
+  }
+
+  async myLibraries(): Promise<MyLibrary[]> {
+    const state = this.read();
+    const now = this.now();
+    return state.libraries
+      .filter((lib) => lib.ownerId === this.userId || this.myMembership(state, lib.id))
+      .map((lib): MyLibrary => {
+        const out = this.activeLoans(state, (l) => l.libraryId === lib.id && l.userId === this.userId);
+        return {
+          ...this.summary(state, lib),
+          activeLoans: out.length,
+          overdueLoans: out.filter((l) => isOverdue(l, now)).length,
+          unpaidFines: this.owed(state, lib, this.userId),
+        };
+      })
+      .sort(compareLibraries);
   }
 
   async removeMember(libraryId: string, membershipId: string): Promise<void> {
@@ -628,6 +726,7 @@ export class LocalLending implements LendingBackend {
       activeLoans: mine.length,
       maxLoans: lib.maxLoans,
       available: availableCopies(book.copies, bookLoans.length),
+      unpaidFines: unpaidFines(state.loans.filter((l) => l.libraryId === libraryId && l.userId === this.userId && l.returnedAt), lib, now),
     });
     if (blocker) throw new LendingError(blocker, 409);
     const loan: StoredLoan = {
@@ -682,14 +781,17 @@ export class LocalLending implements LendingBackend {
 
   async returnLoan(loanId: string): Promise<void> {
     const state = this.read();
-    const { loan } = this.loanFor(state, loanId);
+    const { loan, lib } = this.loanFor(state, loanId);
     if (!loan.returnedAt) {
-      loan.returnedAt = this.now().toISOString();
+      const now = this.now();
+      // The late fee stops growing the moment the book is back.
+      loan.returnedAt = now.toISOString();
+      loan.fine = lateFee(lib, loan.dueAt, now);
       this.write(state);
     }
   }
 }
 
 function toMembershipInfo(m: StoredMembership): MembershipInfo {
-  return { id: m.id, status: m.status, validUntil: m.validUntil, createdAt: m.createdAt };
+  return { id: m.id, status: m.status, validUntil: m.validUntil, createdAt: m.createdAt, renewalRequestedAt: m.renewalRequestedAt ?? null };
 }

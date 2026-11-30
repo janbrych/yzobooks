@@ -13,6 +13,8 @@ export interface LibraryRules {
   membershipFee: number; // CZK per membership period, 0 = free
   membershipMonths: number; // how long a membership lasts, 0 = no expiry
   requiresApproval: boolean; // the librarian confirms every new member
+  lateFeePerDay: number; // CZK for each day a book is late, 0 = no fines
+  lateFeeCap: number; // most one late book can cost, 0 = no limit
 }
 
 export const DEFAULT_RULES: LibraryRules = {
@@ -22,6 +24,8 @@ export const DEFAULT_RULES: LibraryRules = {
   membershipFee: 0,
   membershipMonths: 12,
   requiresApproval: true,
+  lateFeePerDay: 0,
+  lateFeeCap: 0,
 };
 
 const RULE_LIMITS: Record<Exclude<keyof LibraryRules, 'requiresApproval'>, [number, number]> = {
@@ -30,6 +34,8 @@ const RULE_LIMITS: Record<Exclude<keyof LibraryRules, 'requiresApproval'>, [numb
   maxLoans: [1, 50],
   membershipFee: [0, 100000],
   membershipMonths: [0, 60],
+  lateFeePerDay: [0, 100],
+  lateFeeCap: [0, 5000],
 };
 
 export type MembershipStatus = 'PENDING' | 'ACTIVE';
@@ -39,6 +45,8 @@ export interface MembershipInfo {
   status: MembershipStatus;
   validUntil: string | null;
   createdAt: string;
+  // The reader asked to extend it (and pays at the desk); the librarian confirms.
+  renewalRequestedAt: string | null;
 }
 
 export interface LibraryInfo {
@@ -80,6 +88,9 @@ export interface MemberRow {
   validUntil: string | null;
   createdAt: string;
   activeLoans: number;
+  // CZK of late fees not paid yet, books still out included.
+  unpaidFines: number;
+  renewalRequested: boolean;
 }
 
 export interface LoanInfo {
@@ -97,6 +108,18 @@ export interface LoanInfo {
   loanDays: number;
   returnedAt: string | null;
   borrowerName?: string;
+  // Late fee so far (still out) or as it stood on return, and whether the
+  // library got it.
+  fine: number;
+  finePaid: boolean;
+  lateFeePerDay: number;
+}
+
+// A library the reader belongs to (or runs), with what they owe it.
+export interface MyLibrary extends LibrarySummary {
+  activeLoans: number;
+  overdueLoans: number;
+  unpaidFines: number;
 }
 
 // Where the books stand: bookcases (regály) with their shelves (police), and
@@ -363,10 +386,12 @@ export function borrowBlocker(args: {
   activeLoans: number;
   maxLoans: number;
   available: number;
+  unpaidFines?: number;
 }): string | null {
   if (args.membership !== 'active') return MEMBERSHIP_BLOCKERS[args.membership];
   if (args.alreadyBorrowed) return 'Tuhle knihu už máš půjčenou.';
   if (args.overdueLoans > 0) return 'Nejdřív vrať knihy, kterým vypršela lhůta.';
+  if (args.unpaidFines && args.unpaidFines > 0) return `Nejdřív zaplať v knihovně pokutu ${args.unpaidFines} Kč za pozdní vrácení.`;
   if (args.activeLoans >= args.maxLoans) {
     return `Najednou můžeš mít nejvýš ${args.maxLoans} ${czPlural(args.maxLoans, 'knihu', 'knihy', 'knih')}.`;
   }
@@ -462,6 +487,53 @@ const timeFormat = new Intl.DateTimeFormat('cs-CZ', { hour: '2-digit', minute: '
 export const formatDate = (d: DateLike) => dateFormat.format(toDate(d));
 export const formatShortDate = (d: DateLike) => shortDateFormat.format(toDate(d));
 export const formatTime = (d: DateLike) => timeFormat.format(toDate(d));
+
+// ---- late fees and paying for membership -------------------------------------
+
+// Days a book is late (a started day counts).
+export function overdueDays(dueAt: DateLike, until: Date = new Date()): number {
+  return Math.max(0, Math.ceil((until.getTime() - toDate(dueAt).getTime()) / DAY_MS));
+}
+
+export function lateFee(rules: Pick<LibraryRules, 'lateFeePerDay' | 'lateFeeCap'>, dueAt: DateLike, until: Date = new Date()): number {
+  if (!rules.lateFeePerDay) return 0;
+  const fee = overdueDays(dueAt, until) * rules.lateFeePerDay;
+  return rules.lateFeeCap > 0 ? Math.min(rules.lateFeeCap, fee) : fee;
+}
+
+// What a loan costs in late fees: growing while the book is out, fixed once
+// it is back.
+export function loanFine(
+  loan: { dueAt: DateLike; returnedAt?: DateLike | null; fine?: number | null },
+  rules: Pick<LibraryRules, 'lateFeePerDay' | 'lateFeeCap'>,
+  now: Date = new Date()
+): number {
+  return loan.returnedAt ? loan.fine ?? 0 : lateFee(rules, loan.dueAt, now);
+}
+
+// Unpaid late fees of a reader's loans in one library.
+export function unpaidFines(
+  loans: Array<{ dueAt: DateLike; returnedAt?: DateLike | null; fine?: number | null; finePaidAt?: DateLike | null }>,
+  rules: Pick<LibraryRules, 'lateFeePerDay' | 'lateFeeCap'>,
+  now: Date = new Date()
+): number {
+  return loans.filter((l) => !l.finePaidAt).reduce((sum, l) => sum + loanFine(l, rules, now), 0);
+}
+
+// A membership can be extended in the last month of its period, or after it ran out.
+export const RENEWAL_WINDOW_DAYS = 30;
+
+export type RenewalState = 'none' | 'early' | 'open' | 'requested';
+
+export function renewalState(
+  membership: { status: string; validUntil: DateLike | null; renewalRequestedAt?: DateLike | null } | null | undefined,
+  now: Date = new Date()
+): RenewalState {
+  if (!membership || membership.status !== 'ACTIVE' || !membership.validUntil) return 'none';
+  if (membership.renewalRequestedAt) return 'requested';
+  const left = toDate(membership.validUntil).getTime() - now.getTime();
+  return left > RENEWAL_WINDOW_DAYS * DAY_MS ? 'early' : 'open';
+}
 
 export function formatFee(rules: Pick<LibraryRules, 'membershipFee' | 'membershipMonths'>): string {
   if (rules.membershipFee <= 0) return 'Zdarma';

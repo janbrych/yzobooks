@@ -58,7 +58,10 @@ describe('on-device lending', () => {
     for (const l of (await reader.myLoans()).filter((x) => !x.returnedAt)) await reader.returnLoan(l.id);
     const history = await reader.myLoans();
     expect(history.every((l) => l.returnedAt)).toBe(true);
-    await expect(reader.borrow(school.id, free[2].id, free[2].isbn!)).resolves.toBeTruthy();
+    // Back, but late: the school's late fees (1 Kč a day, at most 20 Kč a
+    // book) have to be paid at the desk first.
+    expect(history.every((l) => l.fine > 0 && !l.finePaid)).toBe(true);
+    await expect(reader.borrow(school.id, free[2].id, free[2].isbn!)).rejects.toThrow(/pokutu/);
   });
 
   it('shows when a fully borrowed title comes back', async () => {
@@ -213,5 +216,89 @@ describe('on-device lending', () => {
     const detail = await reader.getLibrary(school.id);
     expect(detail.layout.bookcases.length).toBeGreaterThan(0);
     expect(detail.books.every((b) => b.isbn && b.shelfId)).toBe(true);
+  });
+
+  it('charges late fees: growing while out, fixed on return, settled by the librarian', async () => {
+    const { reader, time } = setup();
+    const lib = await reader.createLibrary({
+      name: 'Knihovna s pokutami',
+      city: null,
+      address: null,
+      description: null,
+      ...DEFAULT_RULES,
+      loanDays: 7,
+      lateFeePerDay: 2,
+      lateFeeCap: 10,
+    });
+    await reader.addBook(lib.id, { title: 'Krysař', author: 'Viktor Dyk', isbn: '9788027419470', copies: 2 });
+    await reader.addBook(lib.id, { title: 'R.U.R.', author: 'Karel Čapek', isbn: '9788027713684' });
+    await reader.join(lib.id);
+    let books = (await reader.getLibrary(lib.id)).books;
+    const loan = await reader.borrow(lib.id, books[0].id, books[0].isbn!);
+    expect(loan.fine).toBe(0);
+
+    time.advance(9 * DAY_MS); // two days late
+    expect((await reader.myLoans())[0]).toMatchObject({ fine: 4, finePaid: false, lateFeePerDay: 2 });
+    time.advance(30 * DAY_MS);
+    expect((await reader.myLoans())[0].fine).toBe(10); // the cap
+    await reader.returnLoan(loan.id);
+    time.advance(30 * DAY_MS);
+    expect((await reader.myLoans())[0].fine).toBe(10);
+
+    const mine = (await reader.myLibraries()).find((l) => l.id === lib.id)!;
+    expect(mine).toMatchObject({ unpaidFines: 10, activeLoans: 0 });
+    books = (await reader.getLibrary(lib.id)).books;
+    await expect(reader.borrow(lib.id, books[1].id, books[1].isbn!)).rejects.toThrow(/pokutu 10 Kč/);
+
+    const detail = await reader.getLibrary(lib.id);
+    const member = detail.members![0];
+    expect(member.unpaidFines).toBe(10);
+    await reader.settleFines(lib.id, member.id);
+    expect((await reader.getLibrary(lib.id)).members![0].unpaidFines).toBe(0);
+    expect((await reader.myLoans())[0].finePaid).toBe(true);
+    await expect(reader.borrow(lib.id, books[1].id, books[1].isbn!)).resolves.toBeTruthy();
+  });
+
+  it('renews a free membership at once and a paid one after the librarian confirms', async () => {
+    const { reader, time } = setup();
+    const [city, school] = await reader.listLibraries('');
+    await reader.join(school.id);
+    const until = new Date((await reader.getLibrary(school.id)).membership!.validUntil!);
+    await expect(reader.requestRenewal(school.id)).rejects.toThrow(/posledním měsíci/);
+
+    time.advance(until.getTime() - time.now().getTime() - 10 * DAY_MS);
+    const renewed = await reader.requestRenewal(school.id);
+    expect(new Date(renewed.validUntil!).getTime()).toBeGreaterThan(until.getTime());
+    expect(renewed.renewalRequestedAt).toBeNull();
+
+    await reader.join(city.id);
+    time.advance(DEMO_APPROVAL_MS + 1);
+    const cityUntil = new Date((await reader.getLibrary(city.id)).membership!.validUntil!);
+    time.advance(cityUntil.getTime() - time.now().getTime() - 5 * DAY_MS);
+    const requested = await reader.requestRenewal(city.id);
+    expect(requested.renewalRequestedAt).not.toBeNull();
+    expect(requested.validUntil).toBe(cityUntil.toISOString());
+    // The demo librarian confirms the payment a moment later.
+    time.advance(DEMO_APPROVAL_MS + 1);
+    const confirmed = (await reader.getLibrary(city.id)).membership!;
+    expect(confirmed.renewalRequestedAt).toBeNull();
+    expect(new Date(confirmed.validUntil!).getTime()).toBeGreaterThan(cityUntil.getTime());
+  });
+
+  it('keeps each profile on the device apart, under its own name', async () => {
+    const { storage, time } = setup();
+    const ema = new LocalLending(storage, time.now, 'profile_ema', 'Ema · 4.A');
+    const ondra = new LocalLending(storage, time.now, 'profile_ondra', 'Ondra');
+    const lib = await ema.createLibrary({ name: 'Rodinná knihovna', city: null, address: null, description: null, ...DEFAULT_RULES, requiresApproval: false });
+    await ema.join(lib.id);
+    expect((await ondra.getLibrary(lib.id)).membership).toBeNull();
+    await ondra.join(lib.id);
+    expect((await ondra.myLibraries()).map((l) => l.id)).toContain(lib.id);
+    expect((await ema.getLibrary(lib.id)).members!.map((m) => m.userName).sort()).toEqual(['Ema · 4.A (ty)', 'Ondra']);
+
+    // A renamed profile shows under its new name.
+    const renamed = new LocalLending(storage, time.now, 'profile_ondra', 'Ondřej · 2.B');
+    await renamed.getLibrary(lib.id);
+    expect((await ema.getLibrary(lib.id)).members!.map((m) => m.userName).sort()).toEqual(['Ema · 4.A (ty)', 'Ondřej · 2.B']);
   });
 });

@@ -20,6 +20,7 @@ import {
   BookCopy,
   LogIn,
   ScanBarcode,
+  Wallet,
 } from 'lucide-react';
 import { BookCover } from '@/components/BookImages';
 import { DueChip } from '@/components/lending/LoanCountdown';
@@ -42,6 +43,7 @@ import {
   matchesQuery,
   membershipState,
   needsApproval,
+  renewalState,
   type CatalogBook,
   type LibraryDetail,
   type LibraryInput,
@@ -140,8 +142,11 @@ export function LibraryDetailView({ lending, libraryId, shelfBooks, onBack, onLo
     membershipFee: library.membershipFee,
     membershipMonths: library.membershipMonths,
     requiresApproval: library.requiresApproval,
+    lateFeePerDay: library.lateFeePerDay,
+    lateFeeCap: library.lateFeeCap,
   };
   const pendingMembers = library.members?.filter((m) => m.status === 'PENDING').length ?? 0;
+  const renewalRequests = library.members?.filter((m) => m.renewalRequested).length ?? 0;
 
   const act = async (key: string, action: () => Promise<unknown>, success?: string, loansChanged = false) => {
     const ok = await run(key, action, success);
@@ -232,6 +237,9 @@ export function LibraryDetailView({ lending, libraryId, shelfBooks, onBack, onLo
           )
         }
         onLeave={() => act('leave', () => lending.leave(library.id), state === 'pending' ? 'Žádost zrušena' : 'Členství zrušeno')}
+        onRenew={() =>
+          act('renew', () => lending.requestRenewal(library.id), needsApproval(library) ? 'Žádost o prodloužení odeslána' : 'Členství prodlouženo')
+        }
       />
 
       {library.isOwner && (
@@ -241,7 +249,7 @@ export function LibraryDetailView({ lending, libraryId, shelfBooks, onBack, onLo
               ['catalog', 'Katalog', library.books.length, false],
               ['shelves', 'Regály', library.layout.bookcases.length, false],
               ['loans', 'Výpůjčky', library.loans?.length ?? 0, false],
-              ['members', 'Členové', library.members?.length ?? 0, pendingMembers > 0],
+              ['members', 'Členové', library.members?.length ?? 0, pendingMembers + renewalRequests > 0],
             ] as const
           ).map(([id, label, count, alert]) => (
             <button
@@ -327,6 +335,7 @@ export function LibraryDetailView({ lending, libraryId, shelfBooks, onBack, onLo
                       {loan.renewals > 0 ? ` · prodlouženo ${loan.renewals}×` : ''}
                     </p>
                     <DueChip loan={loan} now={now} />
+                    {loan.fine > 0 && <p className="text-[11px] text-red-300">Pokuta zatím {loan.fine} Kč</p>}
                   </div>
                   <div className="flex flex-col sm:flex-row gap-1.5 shrink-0">
                     <button
@@ -356,9 +365,9 @@ export function LibraryDetailView({ lending, libraryId, shelfBooks, onBack, onLo
 
       {library.isOwner && tab === 'members' && (
         <SectionCard className="p-4 flex flex-col gap-2">
-          {library.membershipFee > 0 && pendingMembers > 0 && (
+          {library.membershipFee > 0 && (pendingMembers > 0 || renewalRequests > 0) && (
             <p className="text-[11px] text-amber-200/90 bg-amber-500/10 border border-amber-500/25 rounded-xl px-3 py-2">
-              Potvrď členství, až ti čtenář zaplatí {formatFee(library)}.
+              Potvrď členství nebo prodloužení, až ti čtenář zaplatí {formatFee(library)}.
             </p>
           )}
           {library.members?.length ? (
@@ -386,9 +395,21 @@ export function LibraryDetailView({ lending, libraryId, shelfBooks, onBack, onLo
                               : 'Člen bez omezení'}
                         {m.activeLoans > 0 && ` · půjčeno ${m.activeLoans}`}
                       </p>
+                      {m.renewalRequested && <p className="text-[11px] text-amber-300">Žádá o prodloužení členství</p>}
+                      {m.unpaidFines > 0 && <p className="text-[11px] text-red-300">Dluží na pokutách {m.unpaidFines} Kč</p>}
                     </div>
-                    <div className="flex gap-1.5 shrink-0">
-                      {(m.status === 'PENDING' || (library.membershipMonths > 0 && library.membershipFee > 0) || expired) && (
+                    <div className="flex flex-wrap justify-end gap-1.5 shrink-0">
+                      {m.unpaidFines > 0 && (
+                        <button
+                          onClick={() => act(`fines:${m.id}`, () => lending.settleFines(library.id, m.id), `Pokuta od ${m.userName} zaplacena`)}
+                          disabled={busy === `fines:${m.id}`}
+                          title="Čtenář zaplatil pokuty za knihy, které už vrátil"
+                          className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-[11px] font-semibold text-slate-200 disabled:opacity-60"
+                        >
+                          <Wallet size={13} /> Zaplatil
+                        </button>
+                      )}
+                      {(m.status === 'PENDING' || (library.membershipMonths > 0 && library.membershipFee > 0) || expired || m.renewalRequested) && (
                         <button
                           onClick={() =>
                             act(`approve:${m.id}`, () => lending.approveMember(library.id, m.id), m.status === 'PENDING' ? `${m.userName} je člen` : 'Členství prodlouženo')
@@ -400,7 +421,7 @@ export function LibraryDetailView({ lending, libraryId, shelfBooks, onBack, onLo
                               : `Čtenář zaplatil další období: prodloužit o ${library.membershipMonths} měs.`
                           }
                           className={`inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-[11px] font-semibold disabled:opacity-60 ${
-                            m.status === 'PENDING' || expired
+                            m.status === 'PENDING' || expired || m.renewalRequested
                               ? 'bg-emerald-600/90 hover:bg-emerald-500 text-white'
                               : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
                           }`}
@@ -512,12 +533,14 @@ function MembershipPanel({
   busy,
   onJoin,
   onLeave,
+  onRenew,
 }: {
   library: LibraryDetail;
   state: ReturnType<typeof membershipState>;
   busy: string | null;
   onJoin: () => void;
   onLeave: () => void;
+  onRenew: () => void;
 }) {
   const approval = !library.isOwner && needsApproval(library);
   const joinButton = (label: string) => (
@@ -532,8 +555,9 @@ function MembershipPanel({
 
   if (state === 'active') {
     const m = library.membership!;
+    const renewal = renewalState(m);
     return (
-      <div className="flex items-center gap-3 rounded-2xl border border-emerald-500/25 bg-emerald-500/[0.07] px-4 py-3">
+      <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-emerald-500/25 bg-emerald-500/[0.07] px-4 py-3">
         <CheckCircle2 size={20} className="text-emerald-400 shrink-0" />
         <div className="min-w-0 flex-1">
           <p className="text-sm font-medium text-emerald-200">
@@ -542,7 +566,22 @@ function MembershipPanel({
           <p className="text-[11px] text-emerald-300/70">
             Půjčeno {library.myActiveLoans} z {library.maxLoans} · každá kniha na {library.loanDays} {daysWord(library.loanDays)}
           </p>
+          {renewal === 'requested' && (
+            <p className="text-[11px] text-amber-200">
+              Žádáš o prodloužení{library.membershipFee > 0 ? `: zaplať ${formatFee(library)} v knihovně` : ''}, knihovník ho pak potvrdí.
+            </p>
+          )}
         </div>
+        {renewal === 'open' && !library.isOwner && (
+          <button
+            onClick={onRenew}
+            disabled={busy === 'renew'}
+            className="shrink-0 inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600/90 hover:bg-emerald-500 text-white text-[11px] font-semibold disabled:opacity-60"
+          >
+            {busy === 'renew' ? <Spinner size={12} /> : <RotateCw size={13} />}
+            {needsApproval(library) ? 'Požádat o prodloužení' : 'Prodloužit'}
+          </button>
+        )}
         <button
           onClick={onLeave}
           disabled={busy === 'leave'}

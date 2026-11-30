@@ -10,9 +10,11 @@ import {
   leaveLibrary,
   removeCatalogBook,
   removeMember,
+  requestRenewal,
   setBookShelf,
   setCopies,
   setLayout,
+  settleFines,
   updateLibrary,
 } from '@/lib/lendingServer';
 
@@ -50,6 +52,11 @@ export async function POST(req: Request, { params }: Context) {
         return { membership: await joinLibrary(userId, id) };
       case 'leave':
         await leaveLibrary(userId, id);
+        break;
+      case 'requestRenewal':
+        return { membership: await requestRenewal(userId, id) };
+      case 'settleFines':
+        await settleFines(userId, id, asString(body.membershipId));
         break;
       case 'approve':
         await approveMember(userId, id, asString(body.membershipId));
