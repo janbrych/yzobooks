@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useCallback, useMemo, useRef, useDeferredValue } from 'react';
-import { Camera, Plus, Search, LogOut, Maximize, Minimize, BookOpen, Sparkles, X } from 'lucide-react';
+import { Camera, Plus, Search, LogOut, LogIn, Maximize, Minimize, BookOpen, Sparkles, X, Landmark, BookMarked, LibraryBig } from 'lucide-react';
 import { BookCard, type Book, type BookStatus } from '@/components/BookCard';
 import { CameraModal, BookData } from '@/components/CameraModal';
 import { BookFormModal, BookFormData, BookFormInitialData } from '@/components/BookFormModal';
@@ -10,6 +10,11 @@ import { Toaster } from '@/components/Toaster';
 import { toast } from '@/lib/toast';
 import { findCoverForBook } from '@/lib/bookMedia';
 import { getLocalBooks, addOrUpdateLocalBook, deleteLocalBook, LocalBook } from '@/lib/localStorage';
+import { LoansView } from '@/components/lending/LoansView';
+import { LibrariesView } from '@/components/lending/LibrariesView';
+import { getLendingBackend } from '@/lib/lendingClient';
+import { LOCAL_USER_ID } from '@/lib/lendingLocal';
+import { countdown, countdownLabel, czPlural, type LoanInfo } from '@/lib/lending';
 
 type Filter = 'ALL' | 'READING' | 'UNREAD' | 'READ' | 'NOT_READ';
 
@@ -22,6 +27,14 @@ const FILTERS: { id: Filter; label: string }[] = [
 ];
 
 const UNDO_DELETE_MS = 6000;
+
+type View = 'shelf' | 'loans' | 'libraries';
+
+const VIEWS: { id: View; label: string; icon: typeof BookOpen }[] = [
+  { id: 'shelf', label: 'Moje police', icon: LibraryBig },
+  { id: 'loans', label: 'Výpůjčky', icon: BookMarked },
+  { id: 'libraries', label: 'Knihovny', icon: Landmark },
+];
 
 function matchesFilter(book: LocalBook, filter: Filter): boolean {
   if (filter === 'ALL') return true;
@@ -79,6 +92,16 @@ function EmptyShelfIllustration() {
 
 export default function Home() {
   const [user, setUser] = useState<{ id: string; email: string } | null>(null);
+  // A server answered /api/auth/me, so signing in is possible (not on the
+  // static GitHub Pages build, which has no API).
+  const [serverAvailable, setServerAvailable] = useState(false);
+  const [view, setView] = useState<View>('shelf');
+  const [openLibraryId, setOpenLibraryId] = useState<string | null>(null);
+  const signedIn = Boolean(user && user.id !== LOCAL_USER_ID);
+  const lending = useMemo(() => getLendingBackend(signedIn), [signedIn]);
+  const [loans, setLoans] = useState<LoanInfo[]>([]);
+  const [loansLoaded, setLoansLoaded] = useState(false);
+  const remindedFor = useRef<string | null>(null);
   // The whole library; filters and search run client-side so switching them
   // is instant and the counters/progress always describe the full shelf.
   const [books, setBooks] = useState<LocalBook[]>([]);
@@ -105,7 +128,8 @@ export default function Home() {
 
   const checkUser = useCallback(async () => {
     try {
-      const res = await fetch('/api/auth/me').catch(() => null);
+      const res = await fetch('/api/auth/me', { cache: 'no-store' }).catch(() => null);
+      setServerAvailable(Boolean(res && res.ok));
       if (res && res.ok) {
         const data = await res.json();
         if (data.user) {
@@ -113,10 +137,10 @@ export default function Home() {
           return;
         }
       }
-      setUser({ id: 'local-user', email: 'Můj účet (Lokální)' });
+      setUser({ id: LOCAL_USER_ID, email: 'Můj účet (Lokální)' });
     } catch (err) {
       console.error(err);
-      setUser({ id: 'local-user', email: 'Můj účet (Lokální)' });
+      setUser({ id: LOCAL_USER_ID, email: 'Můj účet (Lokální)' });
     } finally {
       setLoading(false);
     }
@@ -149,6 +173,55 @@ export default function Home() {
     }
   }, [user, fetchBooks]);
 
+  const refreshLoans = useCallback(async () => {
+    try {
+      setLoans(await lending.myLoans());
+    } catch (err) {
+      console.warn('Loans unavailable:', err);
+      setLoans([]);
+    } finally {
+      setLoansLoaded(true);
+    }
+  }, [lending]);
+
+  useEffect(() => {
+    if (!user) return;
+    setLoansLoaded(false);
+    refreshLoans();
+  }, [user, refreshLoans]);
+
+  // Signing in or out swaps on-device libraries for shared ones (or back);
+  // a library opened in one can't be opened in the other.
+  useEffect(() => setOpenLibraryId(null), [lending]);
+
+  // Once per account and visit: point out books that are overdue or due soon.
+  useEffect(() => {
+    if (!loansLoaded || remindedFor.current === lending.mode + (user?.id ?? '')) return;
+    remindedFor.current = lending.mode + (user?.id ?? '');
+    const now = new Date();
+    const active = loans.filter((l) => !l.returnedAt).map((l) => ({ loan: l, c: countdown(l.borrowedAt, l.dueAt, now) }));
+    const overdue = active.filter((x) => x.c.overdue);
+    const urgent = active.filter((x) => x.c.tone === 'urgent');
+    const show = { label: 'Zobrazit', onClick: () => setView('loans') };
+    if (overdue.length) {
+      toast(
+        overdue.length === 1
+          ? `„${overdue[0].loan.title}“ je ${countdownLabel(overdue[0].c)}. Vrať ji co nejdřív.`
+          : `${overdue.length} ${czPlural(overdue.length, 'kniha je', 'knihy jsou', 'knih je')} po lhůtě. Vrať je co nejdřív.`,
+        { tone: 'error', action: show, duration: 9000 }
+      );
+    } else if (urgent.length) {
+      toast(`Vrátit „${urgent[0].loan.title}“ ${countdownLabel(urgent[0].c)}`, { tone: 'warning', action: show, duration: 9000 });
+    }
+  }, [loans, loansLoaded, lending, user]);
+
+  const activeLoans = useMemo(() => loans.filter((l) => !l.returnedAt), [loans]);
+  const loanAlert = useMemo(() => {
+    const now = new Date();
+    const tones = activeLoans.map((l) => countdown(l.borrowedAt, l.dueAt, now).tone);
+    return tones.includes('overdue') ? 'overdue' : tones.includes('urgent') ? 'urgent' : null;
+  }, [activeLoans]);
+
   const shelf = useMemo(() => books.filter((b) => !pendingDeletes.has(b.id)), [books, pendingDeletes]);
   const counts = useMemo(() => {
     const c: Record<Filter, number> = { ALL: shelf.length, READING: 0, UNREAD: 0, READ: 0, NOT_READ: 0 };
@@ -165,9 +238,11 @@ export default function Home() {
 
   const handleLogout = async () => {
     await fetch('/api/auth/logout', { method: 'POST' }).catch(() => null);
-    setUser(null);
-    setBooks([]);
-    setIsAuthOpen(true);
+    // Back to the on-device library this browser had before signing in.
+    setView('shelf');
+    setOpenLibraryId(null);
+    await checkUser();
+    toast('Odhlášeno', { tone: 'info' });
   };
 
   const toggleFullscreen = () => {
@@ -336,176 +411,245 @@ export default function Home() {
       <div aria-hidden className="pointer-events-none fixed inset-x-0 top-0 h-72 bg-[radial-gradient(60%_100%_at_50%_0%,rgb(99_102_241/0.18),transparent)]" />
 
       {/* Header */}
-      <header className="sticky top-0 z-40 bg-slate-950/75 backdrop-blur-xl border-b border-slate-800/80 px-4 py-3.5 flex items-center justify-between">
-        <div className="flex items-center gap-2.5">
-          <div className="p-2 bg-gradient-to-br from-indigo-500/30 to-fuchsia-500/20 border border-indigo-500/30 rounded-xl text-indigo-300">
-            <BookOpen size={20} />
+      <header className="sticky top-0 z-40 bg-slate-950/75 backdrop-blur-xl border-b border-slate-800/80">
+        <div className="px-4 py-3.5 flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <div className="p-2 bg-gradient-to-br from-indigo-500/30 to-fuchsia-500/20 border border-indigo-500/30 rounded-xl text-indigo-300">
+              <BookOpen size={20} />
+            </div>
+            <div>
+              <h1 className="font-bold text-base text-white leading-none tracking-tight">Knihovna</h1>
+              <p className="text-[10px] font-medium text-slate-400 mt-0.5">{user ? user.email : 'Osobní sbírka'}</p>
+            </div>
           </div>
-          <div>
-            <h1 className="font-bold text-base text-white leading-none tracking-tight">Knihovna</h1>
-            <p className="text-[10px] font-medium text-slate-400 mt-0.5">{user ? user.email : 'Osobní sbírka'}</p>
+
+          <div className="flex items-center gap-2">
+            <button
+              onClick={toggleFullscreen}
+              title="Přepnout na celou obrazovku"
+              className="p-2 text-slate-400 hover:text-white bg-slate-900 border border-slate-800 rounded-xl hover:bg-slate-800 transition-colors"
+            >
+              {isFullscreen ? <Minimize size={18} /> : <Maximize size={18} />}
+            </button>
+
+            {signedIn ? (
+              <button
+                onClick={handleLogout}
+                title="Odhlásit se"
+                className="p-2 text-slate-400 hover:text-red-400 bg-slate-900 border border-slate-800 rounded-xl hover:bg-slate-800 transition-colors"
+              >
+                <LogOut size={18} />
+              </button>
+            ) : serverAvailable && !loading ? (
+              <button
+                onClick={() => setIsAuthOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 bg-indigo-600 hover:bg-indigo-500 text-white font-medium text-xs rounded-xl shadow-md shadow-indigo-600/20 transition-colors"
+              >
+                <LogIn size={14} /> Přihlásit
+              </button>
+            ) : null}
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          <button
-            onClick={toggleFullscreen}
-            title="Přepnout na celou obrazovku"
-            className="p-2 text-slate-400 hover:text-white bg-slate-900 border border-slate-800 rounded-xl hover:bg-slate-800 transition-colors"
-          >
-            {isFullscreen ? <Minimize size={18} /> : <Maximize size={18} />}
-          </button>
-
-          {user ? (
-            <button
-              onClick={handleLogout}
-              title="Odhlásit se"
-              className="p-2 text-slate-400 hover:text-red-400 bg-slate-900 border border-slate-800 rounded-xl hover:bg-slate-800 transition-colors"
-            >
-              <LogOut size={18} />
-            </button>
-          ) : (
-            <button
-              onClick={() => setIsAuthOpen(true)}
-              className="px-3 py-1.5 bg-indigo-600 text-white font-medium text-xs rounded-xl shadow-md shadow-indigo-600/20"
-            >
-              Přihlásit
-            </button>
-          )}
-        </div>
+        {/* Sections: own shelf, borrowed books with their countdowns, libraries */}
+        {user && (
+          <nav aria-label="Sekce" className="max-w-5xl mx-auto px-4 sm:px-6 pb-2.5">
+            <div role="tablist" className="grid grid-cols-3 gap-1 p-1 rounded-2xl bg-slate-900/80 border border-slate-800">
+              {VIEWS.map(({ id, label, icon: Icon }) => {
+                const active = view === id;
+                const badge = id === 'loans' && activeLoans.length > 0 ? activeLoans.length : null;
+                return (
+                  <button
+                    key={id}
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => {
+                      setView(id);
+                      if (id === 'libraries') setOpenLibraryId(null);
+                    }}
+                    className={`relative flex items-center justify-center gap-1.5 py-2 rounded-xl text-xs font-medium transition-all duration-200 active:scale-95 ${
+                      active ? 'bg-indigo-600 text-white shadow-md shadow-indigo-500/25' : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <Icon size={15} className="shrink-0" />
+                    <span className="truncate">{label}</span>
+                    {badge && (
+                      <span
+                        className={`tabular-nums text-[10px] min-w-4 px-1 rounded-full ${
+                          loanAlert === 'overdue'
+                            ? 'bg-red-500 text-white'
+                            : loanAlert === 'urgent'
+                              ? 'bg-orange-500 text-white'
+                              : active
+                                ? 'bg-white/20'
+                                : 'bg-slate-800 text-slate-400'
+                        }`}
+                      >
+                        {badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </nav>
+        )}
       </header>
 
       {/* Main Content */}
       <main className="relative flex-1 max-w-5xl w-full mx-auto p-4 sm:p-6 flex flex-col gap-5">
-        {/* Side by side only when the five counted filter chips leave the search box room */}
-        <div className="flex flex-col lg:flex-row gap-3 items-stretch lg:items-center justify-between">
-          <div className="relative flex-1 lg:min-w-64">
-            <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500" />
-            <input
-              type="search"
-              placeholder="Hledat knihu, autora, žánr, ISBN..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full bg-slate-900/80 border border-slate-800 rounded-2xl pl-10 pr-9 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500/80 focus:ring-4 focus:ring-indigo-500/10 transition-all [&::-webkit-search-cancel-button]:hidden"
-            />
-            {searchQuery && (
-              <button
-                aria-label="Vymazat hledání"
-                onClick={() => setSearchQuery('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-500 hover:text-slate-200 rounded-full animate-pop"
-              >
-                <X size={14} />
-              </button>
-            )}
-          </div>
-
-          <div role="tablist" aria-label="Filtr podle stavu" className="flex items-center gap-1.5 overflow-x-auto pb-1 lg:pb-0 scrollbar-none -mx-4 px-4 sm:-mx-6 sm:px-6 lg:mx-0 lg:px-0">
-            {FILTERS.map((st) => {
-              const active = filterStatus === st.id;
-              return (
-                <button
-                  key={st.id}
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => setFilterStatus(st.id)}
-                  className={`px-3 py-2 rounded-xl text-xs font-medium whitespace-nowrap transition-all duration-200 border flex items-center gap-1.5 active:scale-95 ${
-                    active
-                      ? 'bg-indigo-600 border-indigo-500 text-white shadow-md shadow-indigo-500/25'
-                      : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
-                  }`}
-                >
-                  {st.label}
-                  {user && (
-                    <span className={`tabular-nums text-[10px] px-1.5 rounded-full ${active ? 'bg-white/20' : 'bg-slate-800 text-slate-500'}`}>
-                      {counts[st.id]}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Books Grid */}
-        {showSkeleton ? (
-          <div aria-label="Načítám knihovnu" className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
-            {Array.from({ length: 10 }).map((_, i) => (
-              <div key={i} className="rounded-2xl bg-slate-900 border border-slate-800/80 p-2.5 flex flex-col gap-2.5">
-                <div className="aspect-[2/3] rounded-xl skeleton animate-shimmer" />
-                <div className="h-3 w-4/5 rounded skeleton animate-shimmer" />
-                <div className="h-3 w-1/2 rounded skeleton animate-shimmer" />
-              </div>
-            ))}
-          </div>
-        ) : !user ? (
-          <div className="flex flex-col items-center justify-center py-16 text-center gap-4 bg-slate-900/40 border border-slate-800/80 rounded-3xl p-8 animate-rise">
-            <div className="p-4 bg-indigo-600/10 border border-indigo-500/20 rounded-2xl text-indigo-400">
-              <BookOpen size={36} />
-            </div>
-            <h2 className="text-lg font-bold text-white">Vítejte v AI Knihovně</h2>
-            <p className="text-xs text-slate-400 max-w-sm">
-              Pro zobrazení a správu vaší osobní knihovny se prosím přihlaste nebo si vytvořte účet.
-            </p>
-            <button
-              onClick={() => setIsAuthOpen(true)}
-              className="py-2.5 px-6 bg-indigo-600 hover:bg-indigo-500 text-white font-medium text-xs rounded-xl shadow-lg shadow-indigo-500/20 transition-all"
-            >
-              Přihlásit / Registrovat
-            </button>
-          </div>
-        ) : shelf.length === 0 ? (
-          <div className="flex flex-col items-center justify-center py-14 text-center gap-4 bg-slate-900/30 border border-dashed border-slate-700/70 rounded-3xl p-8 animate-rise">
-            <EmptyShelfIllustration />
-            <h3 className="font-semibold text-slate-200">Vaše police je zatím prázdná</h3>
-            <p className="text-xs text-slate-400 max-w-xs">
-              Vyfoťte obálku nebo čárový kód a kniha se doplní sama — včetně obálky a fotky autora.
-            </p>
-            <button
-              onClick={() => setIsCameraOpen(true)}
-              className="mt-1 flex items-center gap-2 py-2.5 px-5 bg-indigo-600 hover:bg-indigo-500 text-white font-medium text-sm rounded-xl shadow-lg shadow-indigo-500/25 transition-all active:scale-95"
-            >
-              <Camera size={16} /> Přidat první knihu
-            </button>
-          </div>
-        ) : visibleBooks.length === 0 ? (
-          <div className="flex flex-col items-center justify-center py-14 text-center gap-3 animate-rise">
-            <Sparkles size={32} className="text-slate-600" />
-            <h3 className="font-semibold text-slate-300 text-sm">
-              {deferredSearch ? `Nic jsme nenašli pro „${deferredSearch}“` : 'V tomhle filtru zatím nic není'}
-            </h3>
-            <button
-              onClick={() => {
-                setSearchQuery('');
-                setFilterStatus('ALL');
-              }}
-              className="text-xs font-medium text-indigo-300 hover:text-indigo-200"
-            >
-              Zobrazit celou knihovnu
-            </button>
-          </div>
+        {user && view === 'loans' ? (
+          <LoansView
+            lending={lending}
+            loans={loans}
+            loaded={loansLoaded}
+            onChanged={refreshLoans}
+            onFindLibraries={() => setView('libraries')}
+          />
+        ) : user && view === 'libraries' ? (
+          <LibrariesView
+            key={lending.mode}
+            lending={lending}
+            serverAvailable={serverAvailable}
+            shelfBooks={shelf}
+            onLogin={() => setIsAuthOpen(true)}
+            onLoansChanged={refreshLoans}
+            openLibraryId={openLibraryId}
+            onOpenLibrary={setOpenLibraryId}
+          />
         ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
-            {visibleBooks.map((book, index) => (
-              <BookCard
-                key={book.id}
-                book={book}
-                index={index}
-                highlighted={highlightId === book.id}
-                onEdit={(b) => {
-                  setEditingBook(b as unknown as Partial<BookFormData>);
-                  setIsFormOpen(true);
-                }}
-                onDelete={handleDeleteBook}
-                onSetStatus={handleSetStatus}
-                onCoverUnavailable={handleCoverUnavailable}
+          <>
+          {/* Side by side only when the five counted filter chips leave the search box room */}
+          <div className="flex flex-col lg:flex-row gap-3 items-stretch lg:items-center justify-between">
+            <div className="relative flex-1 lg:min-w-64">
+              <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500" />
+              <input
+                type="search"
+                placeholder="Hledat knihu, autora, žánr, ISBN..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="w-full bg-slate-900/80 border border-slate-800 rounded-2xl pl-10 pr-9 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500/80 focus:ring-4 focus:ring-indigo-500/10 transition-all [&::-webkit-search-cancel-button]:hidden"
               />
-            ))}
+              {searchQuery && (
+                <button
+                  aria-label="Vymazat hledání"
+                  onClick={() => setSearchQuery('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-500 hover:text-slate-200 rounded-full animate-pop"
+                >
+                  <X size={14} />
+                </button>
+              )}
+            </div>
+
+            <div role="tablist" aria-label="Filtr podle stavu" className="flex items-center gap-1.5 overflow-x-auto pb-1 lg:pb-0 scrollbar-none -mx-4 px-4 sm:-mx-6 sm:px-6 lg:mx-0 lg:px-0">
+              {FILTERS.map((st) => {
+                const active = filterStatus === st.id;
+                return (
+                  <button
+                    key={st.id}
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setFilterStatus(st.id)}
+                    className={`px-3 py-2 rounded-xl text-xs font-medium whitespace-nowrap transition-all duration-200 border flex items-center gap-1.5 active:scale-95 ${
+                      active
+                        ? 'bg-indigo-600 border-indigo-500 text-white shadow-md shadow-indigo-500/25'
+                        : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
+                    }`}
+                  >
+                    {st.label}
+                    {user && (
+                      <span className={`tabular-nums text-[10px] px-1.5 rounded-full ${active ? 'bg-white/20' : 'bg-slate-800 text-slate-500'}`}>
+                        {counts[st.id]}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
           </div>
+
+          {/* Books Grid */}
+          {showSkeleton ? (
+            <div aria-label="Načítám knihovnu" className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
+              {Array.from({ length: 10 }).map((_, i) => (
+                <div key={i} className="rounded-2xl bg-slate-900 border border-slate-800/80 p-2.5 flex flex-col gap-2.5">
+                  <div className="aspect-[2/3] rounded-xl skeleton animate-shimmer" />
+                  <div className="h-3 w-4/5 rounded skeleton animate-shimmer" />
+                  <div className="h-3 w-1/2 rounded skeleton animate-shimmer" />
+                </div>
+              ))}
+            </div>
+          ) : !user ? (
+            <div className="flex flex-col items-center justify-center py-16 text-center gap-4 bg-slate-900/40 border border-slate-800/80 rounded-3xl p-8 animate-rise">
+              <div className="p-4 bg-indigo-600/10 border border-indigo-500/20 rounded-2xl text-indigo-400">
+                <BookOpen size={36} />
+              </div>
+              <h2 className="text-lg font-bold text-white">Vítejte v AI Knihovně</h2>
+              <p className="text-xs text-slate-400 max-w-sm">
+                Pro zobrazení a správu vaší osobní knihovny se prosím přihlaste nebo si vytvořte účet.
+              </p>
+              <button
+                onClick={() => setIsAuthOpen(true)}
+                className="py-2.5 px-6 bg-indigo-600 hover:bg-indigo-500 text-white font-medium text-xs rounded-xl shadow-lg shadow-indigo-500/20 transition-all"
+              >
+                Přihlásit / Registrovat
+              </button>
+            </div>
+          ) : shelf.length === 0 ? (
+            <div className="flex flex-col items-center justify-center py-14 text-center gap-4 bg-slate-900/30 border border-dashed border-slate-700/70 rounded-3xl p-8 animate-rise">
+              <EmptyShelfIllustration />
+              <h3 className="font-semibold text-slate-200">Vaše police je zatím prázdná</h3>
+              <p className="text-xs text-slate-400 max-w-xs">
+                Vyfoťte obálku nebo čárový kód a kniha se doplní sama — včetně obálky a fotky autora.
+              </p>
+              <button
+                onClick={() => setIsCameraOpen(true)}
+                className="mt-1 flex items-center gap-2 py-2.5 px-5 bg-indigo-600 hover:bg-indigo-500 text-white font-medium text-sm rounded-xl shadow-lg shadow-indigo-500/25 transition-all active:scale-95"
+              >
+                <Camera size={16} /> Přidat první knihu
+              </button>
+            </div>
+          ) : visibleBooks.length === 0 ? (
+            <div className="flex flex-col items-center justify-center py-14 text-center gap-3 animate-rise">
+              <Sparkles size={32} className="text-slate-600" />
+              <h3 className="font-semibold text-slate-300 text-sm">
+                {deferredSearch ? `Nic jsme nenašli pro „${deferredSearch}“` : 'V tomhle filtru zatím nic není'}
+              </h3>
+              <button
+                onClick={() => {
+                  setSearchQuery('');
+                  setFilterStatus('ALL');
+                }}
+                className="text-xs font-medium text-indigo-300 hover:text-indigo-200"
+              >
+                Zobrazit celou knihovnu
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
+              {visibleBooks.map((book, index) => (
+                <BookCard
+                  key={book.id}
+                  book={book}
+                  index={index}
+                  highlighted={highlightId === book.id}
+                  onEdit={(b) => {
+                    setEditingBook(b as unknown as Partial<BookFormData>);
+                    setIsFormOpen(true);
+                  }}
+                  onDelete={handleDeleteBook}
+                  onSetStatus={handleSetStatus}
+                  onCoverUnavailable={handleCoverUnavailable}
+                />
+              ))}
+            </div>
+          )}
+          </>
         )}
       </main>
 
       {/* Floating Bottom Action bar */}
-      {user && (
+      {user && view === 'shelf' && (
         <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-40 flex items-center gap-3 bg-slate-900/85 border border-slate-700/80 p-2 rounded-full shadow-2xl shadow-black/50 backdrop-blur-xl animate-rise">
           <button
             onClick={() => {
