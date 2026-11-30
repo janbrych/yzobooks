@@ -3,8 +3,9 @@
 Measures barcode and cover recognition on real catalog data from Knihovny.cz.
 No ML: results are used to tune the heuristics in `src/lib/scanner.ts`, the
 OCR preprocessing in `src/lib/imagePreprocessing.ts` and the decoding in
-`src/lib/barcodeDecode.ts`. Everything downloaded or computed lands in
-`bench/data/` (gitignored).
+`src/lib/barcodeDecode.ts` and `src/lib/fastBarcode.ts`. Pick the set with
+`DATASET=dataset2`. Everything downloaded or computed lands in `bench/data/`
+(gitignored).
 
 Datasets (each never repeats a book of the others):
 
@@ -21,6 +22,11 @@ Barcodes:
 
     MODE=live node bench/bench-barcodes.mjs   # live|photo|legacy, --no-lookup, --variants=a,b; DATASET=…
     N=40 NEG=80 node bench/blur-exp.mjs       # blurred codes: ZXing vs the out-of-focus reader, + false positives on covers
+    node bench/bench-fastscan.mjs             # ISBN mode: guide crop, ZXing-C++ (WASM) vs ZXing-js
+
+Cover photos:
+
+    node bench/photo-quality.mjs              # calibrates the dark/blurry checks on cover photos
 
 Covers (OCR is cached per pass, so recognition changes re-run in minutes):
 
@@ -41,7 +47,9 @@ no confident answer where the app still prefills the form with its best guess
 (score ≥ 20, `LIKELY_SCORE` in `CameraModal.tsx`) and asks the user to check.
 
 Old single-shot scripts: `ocr.mjs` / `resolve.mjs` (two or four fixed
-passes), `exp.mjs`, `shots.mjs` (the simulated photos used by all of them).
+passes, `PREP=multi` / `--prep=multi` for the app's passes), `exp.mjs`,
+`shots.mjs` (the simulated photos used by all of them); `frames.mjs` renders
+the barcode frames.
 
 Barcodes are rendered EAN-13 codes in synthetic camera frames; "photo" covers
 are catalog covers composited on a table with tilt, light and JPEG. Neither is
