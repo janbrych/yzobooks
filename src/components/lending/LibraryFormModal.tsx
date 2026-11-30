@@ -263,6 +263,33 @@ export function LibraryFormModal({ open, onClose, onSave, initial }: LibraryForm
           </label>
         </fieldset>
 
+        <fieldset className="flex flex-col gap-3 rounded-2xl border border-slate-800 bg-slate-950/40 p-4">
+          <legend className="px-1 text-xs font-semibold uppercase tracking-wider text-slate-400">Pokuty za pozdní vrácení</legend>
+          <div className="grid grid-cols-2 gap-3">
+            <NumberField
+              label="Za každý den"
+              hint="0 = bez pokut."
+              value={form.lateFeePerDay}
+              min={0}
+              max={100}
+              suffix="Kč"
+              onChange={(v) => set('lateFeePerDay', v)}
+            />
+            <NumberField
+              label="Nejvýš za knihu"
+              hint="0 = bez stropu."
+              value={form.lateFeeCap}
+              min={0}
+              max={5000}
+              suffix="Kč"
+              onChange={(v) => set('lateFeeCap', v)}
+            />
+          </div>
+          <p className="text-[11px] text-slate-500 leading-snug">
+            Čtenář vidí, kolik pokuta dělá, a dokud ji nezaplatí, další knihu si nepůjčí. Zaplacení potvrdíš u člena.
+          </p>
+        </fieldset>
+
         <p className="text-xs text-slate-400 leading-relaxed rounded-xl bg-indigo-500/5 border border-indigo-500/15 px-3 py-2.5">
           Čtenář si knihu půjčí na <strong className="text-slate-200">{valid(form.loanDays)} {daysWord(valid(form.loanDays))}</strong>
           {valid(form.maxRenewals) > 0 ? `, může ji ${valid(form.maxRenewals)}× prodloužit` : ', bez prodloužení'} a najednou
@@ -271,6 +298,9 @@ export function LibraryFormModal({ open, onClose, onSave, initial }: LibraryForm
             ? formatFee({ membershipFee: valid(form.membershipFee), membershipMonths: valid(form.membershipMonths) })
             : 'zdarma'}
           {approval ? ', potvrzuješ ho ty.' : ', platí hned.'}
+          {valid(form.lateFeePerDay) > 0
+            ? ` Za každý den po lhůtě ${valid(form.lateFeePerDay)} Kč${valid(form.lateFeeCap) > 0 ? `, nejvýš ${valid(form.lateFeeCap)} Kč za knihu` : ''}.`
+            : ' Pokuty se neplatí.'}
         </p>
 
         <button

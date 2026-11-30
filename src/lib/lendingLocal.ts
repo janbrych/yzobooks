@@ -6,33 +6,44 @@
 import {
   LendingError,
   availableCopies,
+  borrowCodeProblem,
   clampCopies,
   compareLibraries,
   compareMembers,
+  findShelfIn,
   isSameTitle,
   borrowBlocker,
   isMembershipActive,
   isOverdue,
+  lateFee,
   loanDueDate,
+  loanFine,
   matchesQuery,
   membershipExpiry,
   membershipState,
   needsApproval,
   renewBlocker,
+  renewalState,
   renewedDueDate,
   sanitizeCatalogBook,
+  sanitizeLayout,
   sanitizeLibraryInput,
   sortLoans,
+  unpaidFines,
   DAY_MS,
+  DEFAULT_RULES,
+  EMPTY_LAYOUT,
   type CatalogBook,
   type CatalogBookInput,
   type LibraryDetail,
   type LibraryInput,
+  type LibraryLayout,
   type LibrarySummary,
   type LoanInfo,
   type MemberRow,
   type MembershipInfo,
   type MembershipStatus,
+  type MyLibrary,
 } from '@/lib/lending';
 import type { LendingBackend } from '@/lib/lendingClient';
 
@@ -50,6 +61,7 @@ interface StoredLibrary extends LibraryInput {
   ownerName: string;
   createdAt: string;
   isDemo?: boolean;
+  layout?: LibraryLayout;
 }
 
 interface StoredBook {
@@ -60,6 +72,7 @@ interface StoredBook {
   isbn: string | null;
   coverUrl: string | null;
   copies: number;
+  shelfId?: string | null;
   createdAt: string;
 }
 
@@ -72,6 +85,7 @@ interface StoredMembership {
   validUntil: string | null;
   createdAt: string;
   autoApproveAt?: string | null;
+  renewalRequestedAt?: string | null;
 }
 
 interface StoredLoan {
@@ -84,6 +98,8 @@ interface StoredLoan {
   dueAt: string;
   renewals: number;
   returnedAt: string | null;
+  fine?: number;
+  finePaidAt?: string | null;
 }
 
 export interface LocalLendingState {
@@ -137,6 +153,56 @@ const uid = (prefix: string) => `${prefix}_${Date.now().toString(36)}${(idCounte
 const DEMO_SCHOOL = 'demo_lib_school';
 const DEMO_CITY = 'demo_lib_city';
 
+// The demo books with real ISBNs (scanning a copy of that edition borrows it)
+// and where they stand.
+const DEMO_CATALOG: [string, string, string, number, string, string][] = [
+  [DEMO_SCHOOL, 'Babička', 'Božena Němcová', 3, '9788020721266', 'demo_shelf_a1'],
+  [DEMO_SCHOOL, 'Krysař', 'Viktor Dyk', 2, '9788027419470', 'demo_shelf_a1'],
+  [DEMO_SCHOOL, 'R.U.R.', 'Karel Čapek', 2, '9788027713684', 'demo_shelf_a2'],
+  [DEMO_SCHOOL, 'Válka s mloky', 'Karel Čapek', 1, '9788072872909', 'demo_shelf_a2'],
+  [DEMO_SCHOOL, 'Saturnin', 'Zdeněk Jirotka', 2, '9788024654676', 'demo_shelf_a3'],
+  [DEMO_SCHOOL, 'Malý princ', 'Antoine de Saint-Exupéry', 2, '9788074514265', 'demo_shelf_b2'],
+  [DEMO_SCHOOL, 'Farma zvířat', 'George Orwell', 1, '9788075463692', 'demo_shelf_c1'],
+  [DEMO_SCHOOL, 'Bylo nás pět', 'Karel Poláček', 2, '9788000061825', 'demo_shelf_b1'],
+  [DEMO_CITY, 'Hobit aneb Cesta tam a zase zpátky', 'J. R. R. Tolkien', 2, '9788025719497', 'demo_shelf_f1'],
+  [DEMO_CITY, '1984', 'George Orwell', 1, '9788025713259', 'demo_shelf_l2'],
+  [DEMO_CITY, 'Harry Potter a Kámen mudrců', 'J. K. Rowling', 3, '9788000027562', 'demo_shelf_f1'],
+  [DEMO_CITY, 'Stopařův průvodce po Galaxii', 'Douglas Adams', 1, '9788025715130', 'demo_shelf_f1'],
+  [DEMO_CITY, 'Spalovač mrtvol', 'Ladislav Fuks', 1, '9788020015167', 'demo_shelf_l1'],
+];
+
+// The school library has a floor plan with the way to each bookcase; the town
+// library only names its bookcases and shelves.
+const DEMO_LAYOUTS: Record<string, LibraryLayout> = {
+  [DEMO_SCHOOL]: {
+    bookcases: [
+      { id: 'demo_case_a', name: 'Regál A – povinná četba', shelves: [1, 2, 3].map((n) => ({ id: `demo_shelf_a${n}`, name: `Police ${n}` })) },
+      { id: 'demo_case_b', name: 'Regál B – pro mladší', shelves: [1, 2].map((n) => ({ id: `demo_shelf_b${n}`, name: `Police ${n}` })) },
+      { id: 'demo_case_c', name: 'Regál C – světová literatura', shelves: [{ id: 'demo_shelf_c1', name: 'Police 1' }] },
+    ],
+    map: {
+      room: { w: 900, h: 600 },
+      door: { x: 450, y: 600 },
+      spots: {
+        demo_case_a: { x: 50, y: 50, w: 400, h: 50 },
+        demo_case_b: { x: 550, y: 50, w: 300, h: 50 },
+        demo_case_c: { x: 50, y: 250, w: 50, h: 250 },
+      },
+      items: [
+        { id: 'demo_desk', type: 'desk', x: 625, y: 425, w: 200, h: 75, label: 'Pult knihovnice' },
+        { id: 'demo_table', type: 'table', x: 350, y: 275, w: 150, h: 75 },
+      ],
+    },
+  },
+  [DEMO_CITY]: {
+    bookcases: [
+      { id: 'demo_case_l', name: 'Beletrie', shelves: [{ id: 'demo_shelf_l1', name: 'Autoři A–K' }, { id: 'demo_shelf_l2', name: 'Autoři L–Ž' }] },
+      { id: 'demo_case_f', name: 'Fantasy a sci-fi', shelves: [{ id: 'demo_shelf_f1', name: 'Police 1' }] },
+    ],
+    map: null,
+  },
+};
+
 // Two made-up libraries: a free school library that lets anyone join at once,
 // and a town library with a fee whose librarian confirms new members.
 export function createDemoState(now: Date): LocalLendingState {
@@ -154,10 +220,13 @@ export function createDemoState(now: Date): LocalLendingState {
       membershipFee: 0,
       membershipMonths: 10,
       requiresApproval: false,
+      lateFeePerDay: 1,
+      lateFeeCap: 20,
       ownerId: 'demo_librarian_school',
       ownerName: 'pí uč. Nováková',
       createdAt: iso(-200),
       isDemo: true,
+      layout: DEMO_LAYOUTS[DEMO_SCHOOL],
     },
     {
       id: DEMO_CITY,
@@ -171,35 +240,24 @@ export function createDemoState(now: Date): LocalLendingState {
       membershipFee: 120,
       membershipMonths: 12,
       requiresApproval: true,
+      lateFeePerDay: 3,
+      lateFeeCap: 90,
       ownerId: 'demo_librarian_city',
       ownerName: 'Knihovna Horní Lhota',
       createdAt: iso(-400),
       isDemo: true,
+      layout: DEMO_LAYOUTS[DEMO_CITY],
     },
   ];
-  const catalog: [string, string, string, number][] = [
-    [DEMO_SCHOOL, 'Babička', 'Božena Němcová', 3],
-    [DEMO_SCHOOL, 'Krysař', 'Viktor Dyk', 2],
-    [DEMO_SCHOOL, 'R.U.R.', 'Karel Čapek', 2],
-    [DEMO_SCHOOL, 'Válka s mloky', 'Karel Čapek', 1],
-    [DEMO_SCHOOL, 'Saturnin', 'Zdeněk Jirotka', 2],
-    [DEMO_SCHOOL, 'Malý princ', 'Antoine de Saint-Exupéry', 2],
-    [DEMO_SCHOOL, 'Farma zvířat', 'George Orwell', 1],
-    [DEMO_SCHOOL, 'Bylo nás pět', 'Karel Poláček', 2],
-    [DEMO_CITY, 'Hobit aneb Cesta tam a zase zpátky', 'J. R. R. Tolkien', 2],
-    [DEMO_CITY, '1984', 'George Orwell', 1],
-    [DEMO_CITY, 'Harry Potter a Kámen mudrců', 'J. K. Rowling', 3],
-    [DEMO_CITY, 'Stopařův průvodce po Galaxii', 'Douglas Adams', 1],
-    [DEMO_CITY, 'Spalovač mrtvol', 'Ladislav Fuks', 1],
-  ];
-  const books: StoredBook[] = catalog.map(([libraryId, title, author, copies], i) => ({
+  const books: StoredBook[] = DEMO_CATALOG.map(([libraryId, title, author, copies, isbn, shelfId], i) => ({
     id: `demo_book_${i + 1}`,
     libraryId,
     title,
     author,
-    isbn: null,
+    isbn,
     coverUrl: null,
     copies,
+    shelfId,
     createdAt: iso(-150),
   }));
   const bookId = (title: string) => books.find((b) => b.title === title)!.id;
@@ -230,6 +288,36 @@ export function createDemoState(now: Date): LocalLendingState {
   };
 }
 
+const DEMO_LATE_FEES: Record<string, [number, number]> = { [DEMO_SCHOOL]: [1, 20], [DEMO_CITY]: [3, 90] };
+
+// Demo libraries saved before they had ISBNs, bookcases and late fees get
+// them, without touching anything the user did there. Libraries founded
+// before late fees existed charge none.
+function upgradeDemo(state: LocalLendingState): boolean {
+  let changed = false;
+  for (const lib of state.libraries) {
+    if (lib.lateFeePerDay === undefined) {
+      const demo = DEMO_LATE_FEES[lib.id];
+      lib.lateFeePerDay = demo?.[0] ?? DEFAULT_RULES.lateFeePerDay;
+      lib.lateFeeCap = demo?.[1] ?? DEFAULT_RULES.lateFeeCap;
+      changed = true;
+    }
+    if (lib.isDemo && !lib.layout && DEMO_LAYOUTS[lib.id]) {
+      lib.layout = DEMO_LAYOUTS[lib.id];
+      changed = true;
+    }
+  }
+  DEMO_CATALOG.forEach(([, , , , isbn, shelfId], i) => {
+    const book = state.books.find((b) => b.id === `demo_book_${i + 1}`);
+    if (book && !book.isbn && book.shelfId === undefined) {
+      book.isbn = isbn;
+      book.shelfId = shelfId;
+      changed = true;
+    }
+  });
+  return changed;
+}
+
 export class LocalLending implements LendingBackend {
   readonly mode = 'local' as const;
 
@@ -245,6 +333,8 @@ export class LocalLending implements LendingBackend {
     if (!state || state.version !== STATE_VERSION) {
       state = createDemoState(this.now());
       this.storage.save(state);
+    } else if (upgradeDemo(state)) {
+      this.storage.save(state);
     }
     // Demo librarians confirm requests on their own after a moment.
     const now = this.now();
@@ -255,6 +345,20 @@ export class LocalLending implements LendingBackend {
         m.status = 'ACTIVE';
         m.validUntil = lib ? membershipExpiry(lib, now)?.toISOString() ?? null : null;
         m.autoApproveAt = null;
+        changed = true;
+      }
+      // Demo librarians also confirm that a renewal was paid.
+      const lib = state.libraries.find((l) => l.id === m.libraryId);
+      if (lib?.isDemo && m.renewalRequestedAt && new Date(m.renewalRequestedAt).getTime() + DEMO_APPROVAL_MS <= now.getTime()) {
+        m.validUntil = membershipExpiry(lib, now, m.validUntil)?.toISOString() ?? null;
+        m.renewalRequestedAt = null;
+        changed = true;
+      }
+    }
+    // A renamed profile shows under its new name in the libraries it uses.
+    for (const row of [...state.memberships, ...state.loans]) {
+      if (row.userId === this.userId && row.userName !== this.userName) {
+        row.userName = this.userName;
         changed = true;
       }
     }
@@ -288,7 +392,7 @@ export class LocalLending implements LendingBackend {
 
   private summary(state: LocalLendingState, lib: StoredLibrary): LibrarySummary {
     const m = this.myMembership(state, lib.id);
-    const { id, name, city, address, description, loanDays, maxRenewals, maxLoans, membershipFee, membershipMonths, requiresApproval } = lib;
+    const { id, name, city, address, description, loanDays, maxRenewals, maxLoans, membershipFee, membershipMonths, requiresApproval, lateFeePerDay, lateFeeCap } = lib;
     return {
       id,
       name,
@@ -301,6 +405,8 @@ export class LocalLending implements LendingBackend {
       membershipFee,
       membershipMonths,
       requiresApproval,
+      lateFeePerDay,
+      lateFeeCap,
       ownerName: lib.ownerName,
       isOwner: lib.ownerId === this.userId,
       isDemo: Boolean(lib.isDemo),
@@ -328,7 +434,15 @@ export class LocalLending implements LendingBackend {
       loanDays: lib?.loanDays ?? 0,
       returnedAt: loan.returnedAt,
       ...(withBorrower ? { borrowerName: loan.userName } : {}),
+      fine: lib ? loanFine(loan, lib, this.now()) : 0,
+      finePaid: Boolean(loan.finePaidAt),
+      lateFeePerDay: lib?.lateFeePerDay ?? 0,
     };
+  }
+
+  // Late fees a reader owes one library: books back but unpaid, and books still out.
+  private owed(state: LocalLendingState, lib: StoredLibrary, userId: string): number {
+    return unpaidFines(state.loans.filter((l) => l.libraryId === lib.id && l.userId === userId), lib, this.now());
   }
 
   async listLibraries(query: string): Promise<LibrarySummary[]> {
@@ -356,6 +470,7 @@ export class LocalLending implements LendingBackend {
           author: b.author,
           isbn: b.isbn,
           coverUrl: b.coverUrl,
+          shelfId: b.shelfId ?? null,
           copies: b.copies,
           available,
           nextFreeAt: available === 0 && out.length ? out.map((l) => l.dueAt).sort()[0] : null,
@@ -365,6 +480,7 @@ export class LocalLending implements LendingBackend {
     const detail: LibraryDetail = {
       ...summary,
       books,
+      layout: lib.layout ?? EMPTY_LAYOUT,
       myActiveLoans: libraryLoans.filter((l) => l.userId === this.userId).length,
     };
     if (summary.isOwner) {
@@ -378,6 +494,8 @@ export class LocalLending implements LendingBackend {
             validUntil: m.validUntil,
             createdAt: m.createdAt,
             activeLoans: libraryLoans.filter((l) => l.userId === m.userId).length,
+            unpaidFines: this.owed(state, lib, m.userId),
+            renewalRequested: Boolean(m.renewalRequestedAt),
           })
         )
         .sort(compareMembers);
@@ -468,7 +586,57 @@ export class LocalLending implements LendingBackend {
     m.validUntil = membershipExpiry(lib, now, m.status === 'ACTIVE' ? m.validUntil : null)?.toISOString() ?? null;
     m.status = 'ACTIVE';
     m.autoApproveAt = null;
+    m.renewalRequestedAt = null;
     this.write(state);
+  }
+
+  async requestRenewal(libraryId: string): Promise<MembershipInfo> {
+    const state = this.read();
+    const lib = this.library(state, libraryId);
+    const m = this.myMembership(state, libraryId);
+    const now = this.now();
+    const renewal = renewalState(m, now);
+    if (!m || renewal === 'none') throw new LendingError('Tohle členství se neprodlužuje.', 409);
+    if (renewal === 'early') throw new LendingError('Prodloužit půjde v posledním měsíci členství.', 409);
+    if (renewal === 'open') {
+      if (!needsApproval(lib) || lib.ownerId === this.userId) {
+        m.validUntil = membershipExpiry(lib, now, m.validUntil)?.toISOString() ?? null;
+        m.renewalRequestedAt = null;
+      } else {
+        m.renewalRequestedAt = now.toISOString();
+      }
+      this.write(state);
+    }
+    return toMembershipInfo(m);
+  }
+
+  async settleFines(libraryId: string, membershipId: string): Promise<void> {
+    const state = this.read();
+    this.ownedLibrary(state, libraryId);
+    const m = state.memberships.find((x) => x.id === membershipId && x.libraryId === libraryId);
+    if (!m) throw new LendingError('Člen nenalezen.', 404);
+    const now = this.now().toISOString();
+    for (const loan of state.loans) {
+      if (loan.libraryId === libraryId && loan.userId === m.userId && loan.returnedAt && (loan.fine ?? 0) > 0 && !loan.finePaidAt) loan.finePaidAt = now;
+    }
+    this.write(state);
+  }
+
+  async myLibraries(): Promise<MyLibrary[]> {
+    const state = this.read();
+    const now = this.now();
+    return state.libraries
+      .filter((lib) => lib.ownerId === this.userId || this.myMembership(state, lib.id))
+      .map((lib): MyLibrary => {
+        const out = this.activeLoans(state, (l) => l.libraryId === lib.id && l.userId === this.userId);
+        return {
+          ...this.summary(state, lib),
+          activeLoans: out.length,
+          overdueLoans: out.filter((l) => isOverdue(l, now)).length,
+          unpaidFines: this.owed(state, lib, this.userId),
+        };
+      })
+      .sort(compareLibraries);
   }
 
   async removeMember(libraryId: string, membershipId: string): Promise<void> {
@@ -485,16 +653,38 @@ export class LocalLending implements LendingBackend {
 
   async addBook(libraryId: string, input: CatalogBookInput): Promise<void> {
     const state = this.read();
-    this.ownedLibrary(state, libraryId);
+    const lib = this.ownedLibrary(state, libraryId);
     const book = sanitizeCatalogBook(input as unknown as Record<string, unknown>);
+    const shelfId = findShelfIn(lib.layout ?? EMPTY_LAYOUT, book.shelfId) ? book.shelfId : null;
     const same = state.books.find((b) => b.libraryId === libraryId && isSameTitle(b, book));
     if (same) {
       same.copies = Math.min(999, same.copies + book.copies);
       same.coverUrl ||= book.coverUrl;
       same.isbn ||= book.isbn;
+      same.shelfId ||= shelfId;
     } else {
-      state.books.push({ ...book, id: uid('book'), libraryId, createdAt: this.now().toISOString() });
+      state.books.push({ ...book, shelfId, id: uid('book'), libraryId, createdAt: this.now().toISOString() });
     }
+    this.write(state);
+  }
+
+  async setLayout(libraryId: string, input: LibraryLayout): Promise<void> {
+    const state = this.read();
+    const lib = this.ownedLibrary(state, libraryId);
+    lib.layout = sanitizeLayout(input);
+    for (const book of state.books) {
+      if (book.libraryId === libraryId && book.shelfId && !findShelfIn(lib.layout, book.shelfId)) book.shelfId = null;
+    }
+    this.write(state);
+  }
+
+  async setBookShelf(libraryId: string, bookId: string, shelfId: string | null): Promise<void> {
+    const state = this.read();
+    const lib = this.ownedLibrary(state, libraryId);
+    const book = state.books.find((b) => b.id === bookId && b.libraryId === libraryId);
+    if (!book) throw new LendingError('Kniha nenalezena.', 404);
+    if (shelfId && !findShelfIn(lib.layout ?? EMPTY_LAYOUT, shelfId)) throw new LendingError('Taková police v knihovně není.', 404);
+    book.shelfId = shelfId || null;
     this.write(state);
   }
 
@@ -519,11 +709,13 @@ export class LocalLending implements LendingBackend {
     this.write(state);
   }
 
-  async borrow(libraryId: string, bookId: string): Promise<LoanInfo> {
+  async borrow(libraryId: string, bookId: string, code: string): Promise<LoanInfo> {
     const state = this.read();
     const lib = this.library(state, libraryId);
     const book = state.books.find((b) => b.id === bookId && b.libraryId === libraryId);
     if (!book) throw new LendingError('Kniha nenalezena.', 404);
+    const codeProblem = borrowCodeProblem(book, code);
+    if (codeProblem) throw new LendingError(codeProblem, 422);
     const now = this.now();
     const bookLoans = this.activeLoans(state, (l) => l.bookId === bookId);
     const mine = this.activeLoans(state, (l) => l.libraryId === libraryId && l.userId === this.userId);
@@ -534,6 +726,7 @@ export class LocalLending implements LendingBackend {
       activeLoans: mine.length,
       maxLoans: lib.maxLoans,
       available: availableCopies(book.copies, bookLoans.length),
+      unpaidFines: unpaidFines(state.loans.filter((l) => l.libraryId === libraryId && l.userId === this.userId && l.returnedAt), lib, now),
     });
     if (blocker) throw new LendingError(blocker, 409);
     const loan: StoredLoan = {
@@ -588,14 +781,17 @@ export class LocalLending implements LendingBackend {
 
   async returnLoan(loanId: string): Promise<void> {
     const state = this.read();
-    const { loan } = this.loanFor(state, loanId);
+    const { loan, lib } = this.loanFor(state, loanId);
     if (!loan.returnedAt) {
-      loan.returnedAt = this.now().toISOString();
+      const now = this.now();
+      // The late fee stops growing the moment the book is back.
+      loan.returnedAt = now.toISOString();
+      loan.fine = lateFee(lib, loan.dueAt, now);
       this.write(state);
     }
   }
 }
 
 function toMembershipInfo(m: StoredMembership): MembershipInfo {
-  return { id: m.id, status: m.status, validUntil: m.validUntil, createdAt: m.createdAt };
+  return { id: m.id, status: m.status, validUntil: m.validUntil, createdAt: m.createdAt, renewalRequestedAt: m.renewalRequestedAt ?? null };
 }

@@ -11,6 +11,7 @@ model User {
   id             String       @id @default(uuid())
   email          String       @unique
   name           String?
+  className      String? // class or year at school ("7.B"), shown to librarians
   password       String
   createdAt      DateTime     @default(now())
   updatedAt      DateTime     @updatedAt
@@ -55,6 +56,9 @@ model Library {
   membershipFee    Int           @default(0) // CZK per membership period, 0 = free
   membershipMonths Int           @default(12) // how long a paid membership lasts
   requiresApproval Boolean       @default(true) // librarian confirms each new member (and that the fee was paid)
+  lateFeePerDay    Int           @default(0) // CZK for each day a book is late, 0 = no fines
+  lateFeeCap       Int           @default(0) // most one late book can cost, 0 = no limit
+  layout           String? // JSON: bookcases with shelves and the floor plan (lib/lending.ts LibraryLayout)
   ownerId          String
   owner            User          @relation("LibraryOwner", fields: [ownerId], references: [id], onDelete: Cascade)
   books            LibraryBook[]
@@ -74,6 +78,7 @@ model LibraryBook {
   isbn      String?
   coverUrl  String?
   copies    Int      @default(1)
+  shelfId   String? // a shelf of the library's layout
   loans     Loan[]
   createdAt DateTime @default(now())
 }
@@ -88,6 +93,7 @@ model Membership {
   user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   status     String    @default("PENDING") // PENDING, ACTIVE
   validUntil DateTime?
+  renewalRequestedAt DateTime? // the reader asked to extend it; the librarian confirms the payment
   createdAt  DateTime  @default(now())
 
   @@unique([libraryId, userId])
@@ -105,4 +111,6 @@ model Loan {
   dueAt         DateTime
   renewals      Int         @default(0)
   returnedAt    DateTime?
+  fine          Int         @default(0) // late fee as it stood on return, CZK
+  finePaidAt    DateTime? // when the library received the late fee
 }

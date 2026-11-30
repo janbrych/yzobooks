@@ -5,7 +5,9 @@ import { X, BookPlus, Search, Minus, Plus, Check } from 'lucide-react';
 import { Modal } from '@/components/Modal';
 import { BookCover } from '@/components/BookImages';
 import { Spinner } from '@/components/lending/ui';
+import { ShelfSelect } from '@/components/ShelfSelect';
 import { matchesQuery, type CatalogBookInput } from '@/lib/lending';
+import type { Bookcase } from '@/lib/locations';
 
 export interface ShelfBook {
   id: string;
@@ -21,6 +23,8 @@ interface CatalogBookModalProps {
   // Resolves true when the book was added; the form then clears for the next one.
   onAdd: (book: CatalogBookInput) => Promise<boolean>;
   shelfBooks: ShelfBook[];
+  // The library's bookcases: added books can go straight onto a shelf.
+  bookcases?: Bookcase[];
 }
 
 const inputClass =
@@ -30,12 +34,14 @@ const EMPTY = { title: '', author: '', isbn: '', coverUrl: '', copies: 1 };
 
 // Librarian adds a title to the catalogue: typed in, or picked from their own
 // scanned shelf (so the camera scanner doubles as the cataloguing tool).
-export function CatalogBookModal({ open, onClose, onAdd, shelfBooks }: CatalogBookModalProps) {
+export function CatalogBookModal({ open, onClose, onAdd, shelfBooks, bookcases = [] }: CatalogBookModalProps) {
   const [tab, setTab] = useState<'shelf' | 'manual'>(shelfBooks.length ? 'shelf' : 'manual');
   const [form, setForm] = useState(EMPTY);
   const [query, setQuery] = useState('');
   const [saving, setSaving] = useState(false);
   const [added, setAdded] = useState<string[]>([]);
+  // Cataloguing goes shelf by shelf: the chosen shelf stays for the next book.
+  const [shelfId, setShelfId] = useState<string | null>(null);
 
   const wasOpen = useRef(false);
   useEffect(() => {
@@ -43,6 +49,7 @@ export function CatalogBookModal({ open, onClose, onAdd, shelfBooks }: CatalogBo
       setForm(EMPTY);
       setQuery('');
       setAdded([]);
+      setShelfId(null);
       setTab(shelfBooks.length ? 'shelf' : 'manual');
     }
     wasOpen.current = open;
@@ -55,7 +62,7 @@ export function CatalogBookModal({ open, onClose, onAdd, shelfBooks }: CatalogBo
 
   const submit = async (book: CatalogBookInput, key: string) => {
     setSaving(true);
-    const ok = await onAdd(book);
+    const ok = await onAdd({ ...book, shelfId });
     setSaving(false);
     if (ok) {
       setAdded((list) => [...list, key]);
@@ -78,6 +85,13 @@ export function CatalogBookModal({ open, onClose, onAdd, shelfBooks }: CatalogBo
             <X size={18} />
           </button>
         </div>
+
+        {bookcases.some((c) => c.shelves.length > 0) && (
+          <label className="flex flex-col gap-1 text-[11px] font-medium text-slate-400">
+            Umístit na
+            <ShelfSelect locations={bookcases} value={shelfId} onChange={setShelfId} label="Kam přidané knihy patří" />
+          </label>
+        )}
 
         <div role="tablist" className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-slate-950/70 border border-slate-800">
           {(

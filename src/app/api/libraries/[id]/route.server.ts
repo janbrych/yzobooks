@@ -10,7 +10,11 @@ import {
   leaveLibrary,
   removeCatalogBook,
   removeMember,
+  requestRenewal,
+  setBookShelf,
   setCopies,
+  setLayout,
+  settleFines,
   updateLibrary,
 } from '@/lib/lendingServer';
 
@@ -49,6 +53,11 @@ export async function POST(req: Request, { params }: Context) {
       case 'leave':
         await leaveLibrary(userId, id);
         break;
+      case 'requestRenewal':
+        return { membership: await requestRenewal(userId, id) };
+      case 'settleFines':
+        await settleFines(userId, id, asString(body.membershipId));
+        break;
       case 'approve':
         await approveMember(userId, id, asString(body.membershipId));
         break;
@@ -64,8 +73,14 @@ export async function POST(req: Request, { params }: Context) {
       case 'removeBook':
         await removeCatalogBook(userId, id, asString(body.bookId));
         break;
+      case 'setLayout':
+        await setLayout(userId, id, body.layout);
+        break;
+      case 'setShelf':
+        await setBookShelf(userId, id, asString(body.bookId), body.shelfId);
+        break;
       case 'borrow':
-        return { loan: await borrowBook(userId, id, asString(body.bookId)) };
+        return { loan: await borrowBook(userId, id, asString(body.bookId), body.code) };
       default:
         throw new LendingError('Neznámá akce.');
     }

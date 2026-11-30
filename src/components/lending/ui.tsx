@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useCallback, useState } from 'react';
-import { CalendarClock, RotateCw, BookCopy, Wallet } from 'lucide-react';
+import { AlarmClock, CalendarClock, RotateCw, BookCopy, Wallet } from 'lucide-react';
 import { toast } from '@/lib/toast';
 import { czPlural, daysWord, formatFee, type CountdownTone, type LibraryRules } from '@/lib/lending';
 
@@ -70,6 +70,15 @@ export function RuleChips({ rules, className = '' }: { rules: LibraryRules; clas
       title: 'Kolik knih najednou',
     },
     { icon: Wallet, text: formatFee(rules), title: 'Členský poplatek' },
+    ...(rules.lateFeePerDay > 0
+      ? [
+          {
+            icon: AlarmClock,
+            text: `pokuta ${rules.lateFeePerDay} Kč/den${rules.lateFeeCap > 0 ? ` (max ${rules.lateFeeCap} Kč)` : ''}`,
+            title: 'Pokuta za každý den po lhůtě',
+          },
+        ]
+      : []),
   ];
   return (
     <ul className={`flex flex-wrap gap-1.5 ${className}`}>

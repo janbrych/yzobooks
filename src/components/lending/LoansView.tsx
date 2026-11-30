@@ -143,9 +143,15 @@ export function LoansView({ lending, loans, loaded, onChanged, onFindLibraries }
                     <p className="text-xs font-medium text-slate-200 truncate">{loan.title}</p>
                     <p className="text-[11px] text-slate-500 truncate">{loan.libraryName}</p>
                   </div>
-                  <span className="inline-flex items-center gap-1 text-[11px] text-emerald-300/80 shrink-0">
-                    <CheckCircle2 size={12} /> {formatShortDate(loan.returnedAt!)}
-                  </span>
+                  {loan.fine > 0 && !loan.finePaid ? (
+                    <span className="shrink-0 rounded-lg bg-red-500/15 border border-red-500/30 px-2 py-0.5 text-[11px] font-medium text-red-200" title="Zaplať v knihovně">
+                      Pokuta {loan.fine} Kč
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 text-[11px] text-emerald-300/80 shrink-0">
+                      <CheckCircle2 size={12} /> {formatShortDate(loan.returnedAt!)}
+                    </span>
+                  )}
                 </li>
               ))}
             </ul>
@@ -192,6 +198,11 @@ function ActiveLoanCard({ loan, index, now, busy, onRenew, onReturn }: ActiveLoa
             <Landmark size={11} className="shrink-0" /> <span className="truncate">{loan.libraryName}</span>
           </p>
           <p className={`text-[11px] font-medium ${TONES[c.tone].text}`}>{TONES[c.tone].label}</p>
+          {loan.fine > 0 ? (
+            <p className="text-[11px] font-semibold text-red-300">Pokuta zatím {loan.fine} Kč a každý den roste o {loan.lateFeePerDay} Kč</p>
+          ) : loan.lateFeePerDay > 0 && c.tone !== 'calm' ? (
+            <p className="text-[11px] text-slate-500">Po lhůtě pokuta {loan.lateFeePerDay} Kč za den</p>
+          ) : null}
         </div>
       </div>
 

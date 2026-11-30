@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useCallback, useMemo, useRef, useDeferredValue } from 'react';
 import Link from 'next/link';
-import { Camera, Plus, Search, LogOut, Maximize, Minimize, BookOpen, Sparkles, X, LibraryBig, MapPin, ScanBarcode, Landmark, BookMarked } from 'lucide-react';
+import { Camera, Plus, Search, LogOut, Maximize, Minimize, BookOpen, Sparkles, X, LibraryBig, MapPin, ScanBarcode, Landmark, BookMarked, UserRound } from 'lucide-react';
 import { BookCard, type Book, type BookStatus } from '@/components/BookCard';
 import { CameraModal, BookData, type ScanMode } from '@/components/CameraModal';
 import { BookFormModal, BookFormData, BookFormInitialData } from '@/components/BookFormModal';
@@ -29,6 +29,8 @@ import { getDetector } from '@/lib/fastBarcode';
 import { useLocations } from '@/lib/useLocations';
 import { LoansView } from '@/components/lending/LoansView';
 import { LibrariesView } from '@/components/lending/LibrariesView';
+import { ProfileView } from '@/components/lending/ProfileView';
+import { activeProfile, profileLabel, useProfiles } from '@/lib/profiles';
 import { getLendingBackend } from '@/lib/lendingClient';
 import { LOCAL_USER_ID } from '@/lib/lendingLocal';
 import { countdown, countdownLabel, czPlural, type LoanInfo } from '@/lib/lending';
@@ -45,12 +47,13 @@ const FILTERS: { id: Filter; label: string }[] = [
 
 const UNDO_DELETE_MS = 6000;
 
-type View = 'shelf' | 'loans' | 'libraries';
+type View = 'shelf' | 'loans' | 'libraries' | 'profile';
 
 const VIEWS: { id: View; label: string; icon: typeof BookOpen }[] = [
   { id: 'shelf', label: 'Moje police', icon: LibraryBig },
   { id: 'loans', label: 'Výpůjčky', icon: BookMarked },
   { id: 'libraries', label: 'Knihovny', icon: Landmark },
+  { id: 'profile', label: 'Profil', icon: UserRound },
 ];
 
 function matchesFilter(book: LocalBook, filter: Filter): boolean {
@@ -127,7 +130,16 @@ export default function Home() {
   // Libraries shared between readers need the server login; without it they
   // live on this device (the cloud account syncs only the shelf).
   const serverSignedIn = Boolean(user && user.id !== LOCAL_USER_ID);
-  const lending = useMemo(() => getLendingBackend(serverSignedIn), [serverSignedIn]);
+  // Without the server login, several readers can share this device: each
+  // profile has its own memberships and loans.
+  const [profiles, setProfiles] = useProfiles();
+  const profile = activeProfile(profiles);
+  const readerLabel = profileLabel(profile);
+  const lending = useMemo(
+    () => getLendingBackend(serverSignedIn, { id: profile.id, label: readerLabel }),
+    [serverSignedIn, profile.id, readerLabel]
+  );
+  const readerKey = serverSignedIn ? (user?.id ?? '') : profile.id;
   const [loans, setLoans] = useState<LoanInfo[]>([]);
   const [loansLoaded, setLoansLoaded] = useState(false);
   const remindedFor = useRef<string | null>(null);
@@ -252,8 +264,8 @@ export default function Home() {
 
   // Once per account and visit: point out books that are overdue or due soon.
   useEffect(() => {
-    if (!loansLoaded || remindedFor.current === lending.mode + (user?.id ?? '')) return;
-    remindedFor.current = lending.mode + (user?.id ?? '');
+    if (!loansLoaded || remindedFor.current === lending.mode + readerKey) return;
+    remindedFor.current = lending.mode + readerKey;
     const now = new Date();
     const active = loans.filter((l) => !l.returnedAt).map((l) => ({ loan: l, c: countdown(l.borrowedAt, l.dueAt, now) }));
     const overdue = active.filter((x) => x.c.overdue);
@@ -269,7 +281,7 @@ export default function Home() {
     } else if (urgent.length) {
       toast(`Vrátit „${urgent[0].loan.title}“ ${countdownLabel(urgent[0].c)}`, { tone: 'warning', action: show, duration: 9000 });
     }
-  }, [loans, loansLoaded, lending, user]);
+  }, [loans, loansLoaded, lending, readerKey]);
 
   const activeLoans = useMemo(() => loans.filter((l) => !l.returnedAt), [loans]);
   const loanAlert = useMemo(() => {
@@ -540,7 +552,7 @@ export default function Home() {
           </div>
           <div>
             <h1 className="font-bold text-base text-slate-50 leading-none tracking-tight">Knihovna</h1>
-            <p className="text-[10px] font-medium text-slate-400 mt-0.5">{cloud.user ? cloud.user.email : cloudConfigured ? 'Jen v tomto zařízení' : user ? user.email : 'Osobní sbírka'}</p>
+            <p className="text-[10px] font-medium text-slate-400 mt-0.5">{cloud.user ? cloud.user.email : serverSignedIn && user ? user.email : cloudConfigured ? `${readerLabel} · jen v tomto zařízení` : user ? readerLabel : 'Osobní sbírka'}</p>
           </div>
         </div>
 
@@ -593,7 +605,7 @@ export default function Home() {
         {/* Sections: own shelf, borrowed books with their countdowns, libraries */}
         {user && (
           <nav aria-label="Sekce" className="max-w-5xl mx-auto px-4 sm:px-6 pb-2.5">
-            <div role="tablist" className="grid grid-cols-3 gap-1 p-1 rounded-2xl bg-slate-900/80 border border-slate-800">
+            <div role="tablist" className="grid grid-cols-4 gap-1 p-1 rounded-2xl bg-slate-900/80 border border-slate-800">
               {VIEWS.map(({ id, label, icon: Icon }) => {
                 const active = view === id;
                 const badge = id === 'loans' && activeLoans.length > 0 ? activeLoans.length : null;
@@ -645,9 +657,24 @@ export default function Home() {
             onChanged={refreshLoans}
             onFindLibraries={() => setView('libraries')}
           />
+        ) : user && view === 'profile' ? (
+          <ProfileView
+            lending={lending}
+            serverSignedIn={serverSignedIn}
+            profiles={profiles}
+            onProfilesChange={setProfiles}
+            onOpenLibrary={(id) => {
+              setOpenLibraryId(id);
+              setView('libraries');
+            }}
+            onFindLibraries={() => {
+              setOpenLibraryId(null);
+              setView('libraries');
+            }}
+          />
         ) : user && view === 'libraries' ? (
           <LibrariesView
-            key={lending.mode}
+            key={`${lending.mode}:${readerKey}`}
             lending={lending}
             serverAvailable={serverAvailable}
             shelfBooks={shelf}

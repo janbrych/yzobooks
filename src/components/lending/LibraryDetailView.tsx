@@ -19,14 +19,21 @@ import {
   Users,
   BookCopy,
   LogIn,
+  ScanBarcode,
+  Wallet,
 } from 'lucide-react';
 import { BookCover } from '@/components/BookImages';
 import { DueChip } from '@/components/lending/LoanCountdown';
 import { LibraryFormModal } from '@/components/lending/LibraryFormModal';
 import { CatalogBookModal, type ShelfBook } from '@/components/lending/CatalogBookModal';
+import { ScanBookCodeModal } from '@/components/lending/ScanBookCodeModal';
+import { BookLocationModal } from '@/components/lending/BookLocationModal';
+import { LibraryLayoutEditor } from '@/components/lending/LibraryLayoutEditor';
+import { ShelfSelect } from '@/components/ShelfSelect';
 import { RuleChips, SectionCard, Spinner, useAction } from '@/components/lending/ui';
 import { useNow } from '@/lib/useNow';
 import {
+  bookLocation,
   countdown,
   czPlural,
   daysWord,
@@ -36,14 +43,16 @@ import {
   matchesQuery,
   membershipState,
   needsApproval,
+  renewalState,
   type CatalogBook,
   type LibraryDetail,
   type LibraryInput,
+  type LibraryLayout,
 } from '@/lib/lending';
 import type { LendingBackend } from '@/lib/lendingClient';
 import { toast } from '@/lib/toast';
 
-type Tab = 'catalog' | 'loans' | 'members';
+type Tab = 'catalog' | 'shelves' | 'loans' | 'members';
 
 interface LibraryDetailViewProps {
   lending: LendingBackend;
@@ -62,6 +71,9 @@ export function LibraryDetailView({ lending, libraryId, shelfBooks, onBack, onLo
   const [editing, setEditing] = useState(false);
   const [addingBook, setAddingBook] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  // The book being borrowed (scanning its code) and the one being looked for.
+  const [scanBook, setScanBook] = useState<CatalogBook | null>(null);
+  const [locateBook, setLocateBook] = useState<CatalogBook | null>(null);
   const { busy, run } = useAction();
   const now = useNow(30_000);
 
@@ -92,8 +104,9 @@ export function LibraryDetailView({ lending, libraryId, shelfBooks, onBack, onLo
     return () => clearInterval(id);
   }, [pending, lending, libraryId]);
 
+  // The place counts too: "regál a" lists what stands in Regál A.
   const books = useMemo(
-    () => (library ? library.books.filter((b) => matchesQuery([b.title, b.author, b.isbn], query)) : []),
+    () => (library ? library.books.filter((b) => matchesQuery([b.title, b.author, b.isbn, bookLocation(library.layout, b.shelfId)], query)) : []),
     [library, query]
   );
 
@@ -129,8 +142,11 @@ export function LibraryDetailView({ lending, libraryId, shelfBooks, onBack, onLo
     membershipFee: library.membershipFee,
     membershipMonths: library.membershipMonths,
     requiresApproval: library.requiresApproval,
+    lateFeePerDay: library.lateFeePerDay,
+    lateFeeCap: library.lateFeeCap,
   };
   const pendingMembers = library.members?.filter((m) => m.status === 'PENDING').length ?? 0;
+  const renewalRequests = library.members?.filter((m) => m.renewalRequested).length ?? 0;
 
   const act = async (key: string, action: () => Promise<unknown>, success?: string, loansChanged = false) => {
     const ok = await run(key, action, success);
@@ -141,18 +157,34 @@ export function LibraryDetailView({ lending, libraryId, shelfBooks, onBack, onLo
 
   const saveRules = async (input: LibraryInput) => act('rules', () => lending.updateLibrary(library.id, input), 'Pravidla uložena');
 
-  const borrow = async (book: CatalogBook) => {
+  // Borrowing starts with finding the book on its shelf and scanning its code.
+  const startBorrow = (book: CatalogBook) => {
+    if (!book.isbn) {
+      toast('Tahle kniha nemá v katalogu čárový kód, půjčí ti ji knihovník.', { tone: 'warning' });
+      return;
+    }
+    setLocateBook(null);
+    setScanBook(book);
+  };
+
+  const borrowScanned = async (book: CatalogBook, code: string) => {
     let dueAt: string | null = null;
     const ok = await act(
       `borrow:${book.id}`,
       async () => {
-        dueAt = (await lending.borrow(library.id, book.id)).dueAt;
+        dueAt = (await lending.borrow(library.id, book.id, code)).dueAt;
       },
       undefined,
       true
     );
-    if (ok && dueAt) toast(`Půjčeno: ${book.title} · vrať do ${formatDate(dueAt)}`, { tone: 'success' });
+    if (ok && dueAt) {
+      toast(`Půjčeno: ${book.title} · vrať do ${formatDate(dueAt)}`, { tone: 'success' });
+      setTimeout(() => setScanBook(null), 900);
+    }
+    return ok;
   };
+
+  const saveLayout = (layout: LibraryLayout) => act('layout', () => lending.setLayout(library.id, layout));
 
   return (
     <div className="flex flex-col gap-4 animate-rise">
@@ -205,15 +237,19 @@ export function LibraryDetailView({ lending, libraryId, shelfBooks, onBack, onLo
           )
         }
         onLeave={() => act('leave', () => lending.leave(library.id), state === 'pending' ? 'Žádost zrušena' : 'Členství zrušeno')}
+        onRenew={() =>
+          act('renew', () => lending.requestRenewal(library.id), needsApproval(library) ? 'Žádost o prodloužení odeslána' : 'Členství prodlouženo')
+        }
       />
 
       {library.isOwner && (
-        <div role="tablist" aria-label="Správa knihovny" className="grid grid-cols-3 gap-1 p-1 rounded-2xl bg-slate-900/80 border border-slate-800">
+        <div role="tablist" aria-label="Správa knihovny" className="grid grid-cols-4 gap-1 p-1 rounded-2xl bg-slate-900/80 border border-slate-800">
           {(
             [
               ['catalog', 'Katalog', library.books.length, false],
+              ['shelves', 'Regály', library.layout.bookcases.length, false],
               ['loans', 'Výpůjčky', library.loans?.length ?? 0, false],
-              ['members', 'Členové', library.members?.length ?? 0, pendingMembers > 0],
+              ['members', 'Členové', library.members?.length ?? 0, pendingMembers + renewalRequests > 0],
             ] as const
           ).map(([id, label, count, alert]) => (
             <button
@@ -271,7 +307,9 @@ export function LibraryDetailView({ lending, libraryId, shelfBooks, onBack, onLo
                   library={library}
                   canBorrow={state === 'active'}
                   busy={busy}
-                  onBorrow={() => borrow(book)}
+                  onBorrow={() => startBorrow(book)}
+                  onLocate={() => setLocateBook(book)}
+                  onSetShelf={(shelfId) => act(`shelf:${book.id}`, () => lending.setBookShelf(library.id, book.id, shelfId))}
                   onSetCopies={(copies) => act(`copies:${book.id}`, () => lending.setCopies(library.id, book.id, copies))}
                   onRemove={() => act(`remove:${book.id}`, () => lending.removeBook(library.id, book.id), `Odebráno: ${book.title}`)}
                 />
@@ -280,6 +318,8 @@ export function LibraryDetailView({ lending, libraryId, shelfBooks, onBack, onLo
           )}
         </SectionCard>
       )}
+
+      {library.isOwner && tab === 'shelves' && <LibraryLayoutEditor library={library} onSave={saveLayout} />}
 
       {library.isOwner && tab === 'loans' && (
         <SectionCard className="p-4 flex flex-col gap-2">
@@ -295,6 +335,7 @@ export function LibraryDetailView({ lending, libraryId, shelfBooks, onBack, onLo
                       {loan.renewals > 0 ? ` · prodlouženo ${loan.renewals}×` : ''}
                     </p>
                     <DueChip loan={loan} now={now} />
+                    {loan.fine > 0 && <p className="text-[11px] text-red-300">Pokuta zatím {loan.fine} Kč</p>}
                   </div>
                   <div className="flex flex-col sm:flex-row gap-1.5 shrink-0">
                     <button
@@ -324,9 +365,9 @@ export function LibraryDetailView({ lending, libraryId, shelfBooks, onBack, onLo
 
       {library.isOwner && tab === 'members' && (
         <SectionCard className="p-4 flex flex-col gap-2">
-          {library.membershipFee > 0 && pendingMembers > 0 && (
+          {library.membershipFee > 0 && (pendingMembers > 0 || renewalRequests > 0) && (
             <p className="text-[11px] text-amber-200/90 bg-amber-500/10 border border-amber-500/25 rounded-xl px-3 py-2">
-              Potvrď členství, až ti čtenář zaplatí {formatFee(library)}.
+              Potvrď členství nebo prodloužení, až ti čtenář zaplatí {formatFee(library)}.
             </p>
           )}
           {library.members?.length ? (
@@ -354,9 +395,21 @@ export function LibraryDetailView({ lending, libraryId, shelfBooks, onBack, onLo
                               : 'Člen bez omezení'}
                         {m.activeLoans > 0 && ` · půjčeno ${m.activeLoans}`}
                       </p>
+                      {m.renewalRequested && <p className="text-[11px] text-amber-300">Žádá o prodloužení členství</p>}
+                      {m.unpaidFines > 0 && <p className="text-[11px] text-red-300">Dluží na pokutách {m.unpaidFines} Kč</p>}
                     </div>
-                    <div className="flex gap-1.5 shrink-0">
-                      {(m.status === 'PENDING' || (library.membershipMonths > 0 && library.membershipFee > 0) || expired) && (
+                    <div className="flex flex-wrap justify-end gap-1.5 shrink-0">
+                      {m.unpaidFines > 0 && (
+                        <button
+                          onClick={() => act(`fines:${m.id}`, () => lending.settleFines(library.id, m.id), `Pokuta od ${m.userName} zaplacena`)}
+                          disabled={busy === `fines:${m.id}`}
+                          title="Čtenář zaplatil pokuty za knihy, které už vrátil"
+                          className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-[11px] font-semibold text-slate-200 disabled:opacity-60"
+                        >
+                          <Wallet size={13} /> Zaplatil
+                        </button>
+                      )}
+                      {(m.status === 'PENDING' || (library.membershipMonths > 0 && library.membershipFee > 0) || expired || m.renewalRequested) && (
                         <button
                           onClick={() =>
                             act(`approve:${m.id}`, () => lending.approveMember(library.id, m.id), m.status === 'PENDING' ? `${m.userName} je člen` : 'Členství prodlouženo')
@@ -368,7 +421,7 @@ export function LibraryDetailView({ lending, libraryId, shelfBooks, onBack, onLo
                               : `Čtenář zaplatil další období: prodloužit o ${library.membershipMonths} měs.`
                           }
                           className={`inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-[11px] font-semibold disabled:opacity-60 ${
-                            m.status === 'PENDING' || expired
+                            m.status === 'PENDING' || expired || m.renewalRequested
                               ? 'bg-emerald-600/90 hover:bg-emerald-500 text-white'
                               : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
                           }`}
@@ -441,7 +494,34 @@ export function LibraryDetailView({ lending, libraryId, shelfBooks, onBack, onLo
         open={addingBook}
         onClose={() => setAddingBook(false)}
         shelfBooks={shelfBooks}
+        bookcases={library.layout.bookcases}
         onAdd={(book) => act('addBook', () => lending.addBook(library.id, book), `Přidáno do katalogu: ${book.title}`)}
+      />
+
+      <BookLocationModal
+        open={locateBook !== null}
+        book={locateBook}
+        library={library}
+        onClose={() => setLocateBook(null)}
+        onBorrow={
+          locateBook && state === 'active' && locateBook.available > 0 && !locateBook.myLoanId ? () => startBorrow(locateBook) : undefined
+        }
+      />
+
+      <ScanBookCodeModal
+        open={scanBook !== null}
+        book={scanBook}
+        location={scanBook ? bookLocation(library.layout, scanBook.shelfId) : null}
+        onShowMap={
+          scanBook && library.layout.map && bookLocation(library.layout, scanBook.shelfId)
+            ? () => {
+                setLocateBook(scanBook);
+                setScanBook(null);
+              }
+            : undefined
+        }
+        onClose={() => setScanBook(null)}
+        onCode={(code) => (scanBook ? borrowScanned(scanBook, code) : Promise.resolve(false))}
       />
     </div>
   );
@@ -453,12 +533,14 @@ function MembershipPanel({
   busy,
   onJoin,
   onLeave,
+  onRenew,
 }: {
   library: LibraryDetail;
   state: ReturnType<typeof membershipState>;
   busy: string | null;
   onJoin: () => void;
   onLeave: () => void;
+  onRenew: () => void;
 }) {
   const approval = !library.isOwner && needsApproval(library);
   const joinButton = (label: string) => (
@@ -473,8 +555,9 @@ function MembershipPanel({
 
   if (state === 'active') {
     const m = library.membership!;
+    const renewal = renewalState(m);
     return (
-      <div className="flex items-center gap-3 rounded-2xl border border-emerald-500/25 bg-emerald-500/[0.07] px-4 py-3">
+      <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-emerald-500/25 bg-emerald-500/[0.07] px-4 py-3">
         <CheckCircle2 size={20} className="text-emerald-400 shrink-0" />
         <div className="min-w-0 flex-1">
           <p className="text-sm font-medium text-emerald-200">
@@ -483,7 +566,22 @@ function MembershipPanel({
           <p className="text-[11px] text-emerald-300/70">
             Půjčeno {library.myActiveLoans} z {library.maxLoans} · každá kniha na {library.loanDays} {daysWord(library.loanDays)}
           </p>
+          {renewal === 'requested' && (
+            <p className="text-[11px] text-amber-200">
+              Žádáš o prodloužení{library.membershipFee > 0 ? `: zaplať ${formatFee(library)} v knihovně` : ''}, knihovník ho pak potvrdí.
+            </p>
+          )}
         </div>
+        {renewal === 'open' && !library.isOwner && (
+          <button
+            onClick={onRenew}
+            disabled={busy === 'renew'}
+            className="shrink-0 inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600/90 hover:bg-emerald-500 text-white text-[11px] font-semibold disabled:opacity-60"
+          >
+            {busy === 'renew' ? <Spinner size={12} /> : <RotateCw size={13} />}
+            {needsApproval(library) ? 'Požádat o prodloužení' : 'Prodloužit'}
+          </button>
+        )}
         <button
           onClick={onLeave}
           disabled={busy === 'leave'}
@@ -546,6 +644,8 @@ function CatalogRow({
   canBorrow,
   busy,
   onBorrow,
+  onLocate,
+  onSetShelf,
   onSetCopies,
   onRemove,
 }: {
@@ -554,13 +654,16 @@ function CatalogRow({
   canBorrow: boolean;
   busy: string | null;
   onBorrow: () => void;
+  onLocate: () => void;
+  onSetShelf: (shelfId: string | null) => void;
   onSetCopies: (copies: number) => void;
   onRemove: () => void;
 }) {
   const atLimit = library.myActiveLoans >= library.maxLoans;
   const onLoan = book.copies - book.available;
+  const location = bookLocation(library.layout, book.shelfId);
   return (
-    <li className="flex items-center gap-3 py-3">
+    <li className="flex flex-wrap items-center gap-x-3 gap-y-2 py-3">
       <BookCover src={book.coverUrl} title={book.title} author={book.author} compact className="w-10 aspect-[2/3] rounded-md shrink-0 ring-1 ring-white/5" />
       <div className="min-w-0 flex-1 flex flex-col gap-0.5">
         <p className="text-sm text-slate-100 leading-snug line-clamp-2">{book.title}</p>
@@ -572,6 +675,14 @@ function CatalogRow({
               ? `Vše půjčené · první se vrací ${formatShortDate(book.nextFreeAt)}`
               : 'Vše půjčené'}
         </p>
+        {location && !library.isOwner && (
+          <button
+            onClick={onLocate}
+            className="self-start inline-flex items-center gap-1 rounded-lg bg-amber-500/10 border border-amber-500/25 px-1.5 py-0.5 text-[11px] font-medium text-amber-200 hover:bg-amber-500/20"
+          >
+            <MapPin size={11} /> {location}
+          </button>
+        )}
       </div>
 
       {library.isOwner && (
@@ -623,14 +734,31 @@ function CatalogRow({
                   ? 'Všechny výtisky jsou půjčené'
                   : atLimit
                     ? `Máš půjčeno maximum (${library.maxLoans})`
-                    : `Půjčit na ${library.loanDays} ${daysWord(library.loanDays)}`
+                    : `Najdi knihu a naskenuj její kód · půjčíš ji na ${library.loanDays} ${daysWord(library.loanDays)}`
             }
             className="shrink-0 inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-semibold transition-colors disabled:bg-slate-800 disabled:text-slate-500 disabled:cursor-not-allowed"
           >
-            {busy === `borrow:${book.id}` ? <Spinner size={12} /> : null} Půjčit
+            {busy === `borrow:${book.id}` ? <Spinner size={12} /> : <ScanBarcode size={12} />} Půjčit
           </button>
         )
       ) : null}
+
+      {library.isOwner && (
+        <div className="basis-full pl-[52px]">
+          {library.layout.bookcases.some((c) => c.shelves.length > 0) ? (
+            <ShelfSelect
+              locations={library.layout.bookcases}
+              value={book.shelfId}
+              onChange={onSetShelf}
+              label={`Kde stojí ${book.title}`}
+              className="!py-1.5 !text-xs"
+            />
+          ) : (
+            <p className="text-[11px] text-slate-500">Kde kniha stojí, nastavíš, až přidáš regály a police.</p>
+          )}
+          {!book.isbn && <p className="mt-1 text-[11px] text-amber-300/80">Bez čárového kódu si ji čtenáři sami nepůjčí.</p>}
+        </div>
+      )}
     </li>
   );
 }

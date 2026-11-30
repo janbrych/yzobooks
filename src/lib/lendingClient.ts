@@ -7,9 +7,11 @@ import {
   type CatalogBookInput,
   type LibraryDetail,
   type LibraryInput,
+  type LibraryLayout,
   type LibrarySummary,
   type LoanInfo,
   type MembershipInfo,
+  type MyLibrary,
 } from '@/lib/lending';
 import { LocalLending } from '@/lib/lendingLocal';
 
@@ -22,13 +24,24 @@ export interface LendingBackend {
   deleteLibrary(id: string): Promise<void>;
   join(libraryId: string): Promise<MembershipInfo>;
   leave(libraryId: string): Promise<void>;
+  // Libraries the reader belongs to or runs, with fees and fines owed.
+  myLibraries(): Promise<MyLibrary[]>;
+  // Extends a membership in its last month: at once where no librarian has
+  // to confirm, otherwise as a request the librarian confirms after payment.
+  requestRenewal(libraryId: string): Promise<MembershipInfo>;
+  // Librarian: a member paid their late fees.
+  settleFines(libraryId: string, membershipId: string): Promise<void>;
   // Confirms a pending member, or extends an active membership by one period.
   approveMember(libraryId: string, membershipId: string): Promise<void>;
   removeMember(libraryId: string, membershipId: string): Promise<void>;
   addBook(libraryId: string, book: CatalogBookInput): Promise<void>;
   setCopies(libraryId: string, bookId: string, copies: number): Promise<void>;
   removeBook(libraryId: string, bookId: string): Promise<void>;
-  borrow(libraryId: string, bookId: string): Promise<LoanInfo>;
+  // Librarian: the bookcases, shelves and floor plan, and where a title stands.
+  setLayout(libraryId: string, layout: LibraryLayout): Promise<void>;
+  setBookShelf(libraryId: string, bookId: string, shelfId: string | null): Promise<void>;
+  // `code`: the barcode the reader scanned on the book (lending.ts borrowCodeProblem).
+  borrow(libraryId: string, bookId: string, code: string): Promise<LoanInfo>;
   myLoans(): Promise<LoanInfo[]>;
   renew(loanId: string): Promise<LoanInfo>;
   returnLoan(loanId: string): Promise<void>;
@@ -66,6 +79,12 @@ export const serverLending: LendingBackend = {
   leave: async (libraryId) => {
     await libraryAction(libraryId, { action: 'leave' });
   },
+  myLibraries: async () => (await call<{ libraries: MyLibrary[] }>('/api/libraries?mine=1')).libraries,
+  requestRenewal: async (libraryId) =>
+    (await libraryAction<{ membership: MembershipInfo }>(libraryId, { action: 'requestRenewal' })).membership,
+  settleFines: async (libraryId, membershipId) => {
+    await libraryAction(libraryId, { action: 'settleFines', membershipId });
+  },
   approveMember: async (libraryId, membershipId) => {
     await libraryAction(libraryId, { action: 'approve', membershipId });
   },
@@ -81,7 +100,13 @@ export const serverLending: LendingBackend = {
   removeBook: async (libraryId, bookId) => {
     await libraryAction(libraryId, { action: 'removeBook', bookId });
   },
-  borrow: async (libraryId, bookId) => (await libraryAction<{ loan: LoanInfo }>(libraryId, { action: 'borrow', bookId })).loan,
+  setLayout: async (libraryId, layout) => {
+    await libraryAction(libraryId, { action: 'setLayout', layout });
+  },
+  setBookShelf: async (libraryId, bookId, shelfId) => {
+    await libraryAction(libraryId, { action: 'setShelf', bookId, shelfId });
+  },
+  borrow: async (libraryId, bookId, code) => (await libraryAction<{ loan: LoanInfo }>(libraryId, { action: 'borrow', bookId, code })).loan,
   myLoans: async () => (await call<{ loans: LoanInfo[] }>('/api/loans')).loans,
   renew: async (loanId) =>
     (await call<{ loan: LoanInfo }>(`/api/loans/${encodeURIComponent(loanId)}`, { method: 'POST', body: { action: 'renew' } })).loan,
@@ -90,10 +115,30 @@ export const serverLending: LendingBackend = {
   },
 };
 
-let localLending: LocalLending | null = null;
+// One on-device store per reader profile (src/lib/profiles.ts): each sees
+// its own memberships and loans, librarians see it under its name.
+const localByProfile = new Map<string, LocalLending>();
 
-export function getLendingBackend(signedIn: boolean): LendingBackend {
+export function getLendingBackend(signedIn: boolean, profile?: { id: string; label: string }): LendingBackend {
   if (signedIn) return serverLending;
-  localLending ??= new LocalLending();
-  return localLending;
+  const key = profile ? `${profile.id}\u0000${profile.label}` : '';
+  let local = localByProfile.get(key);
+  if (!local) {
+    local = profile ? new LocalLending(undefined, undefined, profile.id, profile.label) : new LocalLending();
+    localByProfile.set(key, local);
+  }
+  return local;
 }
+
+// The signed-in account's profile: the name and class librarians see.
+export interface AccountProfile {
+  name: string;
+  email: string;
+  className: string | null;
+}
+
+export const accountProfile = {
+  get: async () => (await call<{ profile: AccountProfile }>('/api/profile')).profile,
+  update: async (input: { name: string; className: string | null }) =>
+    (await call<{ profile: AccountProfile }>('/api/profile', { method: 'PUT', body: input })).profile,
+};
