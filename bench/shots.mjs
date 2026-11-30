@@ -27,7 +27,7 @@ export async function shot(isbn, variant) {
   return img;
 }
 
-// Same as src/lib/imagePreprocessing.ts enhanceCanvasForOcr.
+// The grayscale min/max stretch the app used before src/lib/imagePreprocessing.ts OCR_PASSES.
 export async function enhance(buf) {
   const { data, info } = await sharp(buf).removeAlpha().raw().toBuffer({ resolveWithObject: true });
   const n = info.width * info.height;

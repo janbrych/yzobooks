@@ -18,9 +18,11 @@ import {
   resolveBookFromBarcode,
   searchGoogleBooks,
   resetGoogleBooksBackoff,
+  resetCatalogCache,
   looksLikePersonName,
   guessCoverParts,
   scoreCandidate,
+  resolveBookFromPasses,
   ocrLinesFromBlocks,
   BookSearchResult,
 } from '@/lib/scanner';
@@ -49,6 +51,7 @@ describe('scanner module unit tests', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     resetGoogleBooksBackoff();
+    resetCatalogCache();
   });
 
   afterEach(() => {
@@ -463,6 +466,60 @@ describe('scanner module unit tests', () => {
     expect(looksLikePersonName('Bílá nemoc')).toBe(false);
     expect(looksLikePersonName('Harry Potter a Kámen mudrců')).toBe(false);
     expect(looksLikePersonName('Saturnin')).toBe(false);
+    // Capitalised titles are not names: a name has a first name or an initial.
+    expect(looksLikePersonName('VÁLKA MLOKY')).toBe(false);
+    expect(looksLikePersonName('THE BLIND ASSASSIN')).toBe(false);
+    expect(looksLikePersonName('Kamel Poláček')).toBe(true); // OCR's "Kamel" for Karel
+    expect(looksLikePersonName('Ian McEwan')).toBe(true);
+    expect(looksLikePersonName("Patrick O'Brian")).toBe(true);
+  });
+
+  it('accepts a one-word title when the catalog knows it from one author only', async () => {
+    const records = (titles: Array<[string, string]>) =>
+      knihovnyResponse(titles.map(([title, author], i) => ({ title, authors: { primary: { [author]: [] } }, isbns: [`978802571378${i}`] })));
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) =>
+      String(url).includes('knihovny.cz')
+        ? records([['Saturnin', 'Zdeněk Jirotka, 1911-2003'], ['Saturnin', 'Zdeněk Jirotka'], ['Saturnin se vrací', 'Miroslav Macek']])
+        : ({ ok: false } as Response)
+    );
+    expect((await resolveBookFromText('Saturnin', undefined, [{ text: 'Saturnin', height: 90 }])).result.author).toBe('Zdeněk Jirotka');
+    resetCatalogCache();
+    vi.restoreAllMocks();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) =>
+      String(url).includes('knihovny.cz')
+        ? records([['Slabikář', 'Jiří Žáček'], ['Slabikář', 'Jan Hus']])
+        : ({ ok: false } as Response)
+    );
+    expect((await resolveBookFromText('Slabikář', undefined, [{ text: 'Slabikář', height: 90 }])).confident).toBe(false);
+  });
+
+  it('does not take marketing lines or blurbs that name other books for the title', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) =>
+      String(url).includes('knihovny.cz')
+        ? knihovnyResponse([
+            { title: 'The pillars of the Earth', authors: { primary: { 'Ken Follett': [] } }, isbns: ['9780330450867'] },
+            { title: 'Notre-Dame', authors: { primary: { 'Ken Follett': [] } }, isbns: ['9781529011289'] },
+            { title: 'Now a major motion picture : film adaptations of literature', authors: { primary: { 'Christine Geraghty': [] } } },
+          ])
+        : ({ ok: false } as Response)
+    );
+    const text = 'NOW A MAJOR MOTION PICTURE\nTHE NO 1 BESTSELLING AUTHOR OF\nTHE PILLARS OF THE EARTH\nKEN FOLLETT\nNOTRE-DAME';
+    const { result, confident } = await resolveBookFromText(text);
+    expect(confident).toBe(true);
+    expect(result.title).toBe('Notre-Dame');
+  });
+
+  it("ignores a library's ownership stamp on the cover", async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+      if (String(url).includes('knihovny.cz')) {
+        return knihovnyResponse([
+          { title: 'Koncepce rozvoje knihoven a Městská knihovna v Praze', authors: { primary: { 'Pavlína Kolínová': [] } } },
+        ]);
+      }
+      return { ok: false } as Response;
+    });
+    const { confident } = await resolveBookFromText('Městská knihovna v Praze\nKarel Poláček\nHrdinové táhnou do boje');
+    expect(confident).toBe(false);
   });
 
   it('guessCoverParts takes the biggest type as the title even when the author is printed first', () => {
@@ -519,6 +576,168 @@ describe('scanner module unit tests', () => {
     expect(confident).toBe(false);
     expect(result.title).toBe('Dobrá znamení');
     expect(result.author).toBe('Terry Pratchett, Neil Gaiman');
+  });
+
+  it('scoreCandidate keeps the real book when an all-caps title line looks like a name', () => {
+    const ocr = 'VÁLKA S MLOKY 7\nKarel Čapek';
+    const guess = { title: 'VÁLKA S MLOKY 7', author: 'Karel Čapek, VÁLKA MLOKY' };
+    expect(scoreCandidate(book('Válka s mloky', 'Karel Čapek'), ocr, guess)).toBeGreaterThan(0);
+    const english = 'MARGARET ATWOOD\nTHE BLIND ASSASSIN';
+    const englishGuess = { title: '', author: 'MARGARET ATWOOD, THE BLIND ASSASSIN' };
+    const real = scoreCandidate(book('The Blind Assassin', 'Margaret Atwood'), english, englishGuess);
+    const guide = scoreCandidate(book('Margaret Atwood The Essential Guide', 'Margaret Reynolds'), english, englishGuess);
+    expect(real).toBeGreaterThan(guide);
+  });
+
+  it('isRelevantMatch reads letters NFD cannot split ("Nesbø" as NESBO)', () => {
+    expect(isRelevantMatch(book('Der Erlöser : kriminalroman', 'Jo Nesbø'), 'NESBO Erlóser Kriminalroman')).toBe(true);
+  });
+
+  it('resolveBookFromPasses pools what several OCR passes read', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+      if (String(url).includes('knihovny.cz')) {
+        return knihovnyResponse([{ title: 'Saturnin', authors: { primary: { 'Zdeněk Jirotka, 1911-2003': [] } } }]);
+      }
+      return { ok: false } as Response;
+    });
+    // Neither pass alone is enough: one word without its author, or just a name.
+    expect((await resolveBookFromText('Saturnin')).confident).toBe(false);
+    const pooled = await resolveBookFromPasses([{ text: 'Saturnin' }, { text: 'Zdeněk Jirotka' }]);
+    expect(pooled.confident).toBe(true);
+    expect(pooled.result.title).toBe('Saturnin');
+  });
+
+  it('searches the catalog with OR and fuzzy words, so one misread word cannot sink the query', async () => {
+    const urls: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+      urls.push(decodeURIComponent(String(url)));
+      return knihovnyResponse([]);
+    });
+    await resolveBookFromPasses([{ text: 'ZEMEPLOSSKIE ONTALOVANKY\nTERRY PRATCHETT' }, { text: 'ONTALOVANKY PRATCHETT' }]);
+    const orQuery = urls.find((u) => u.includes(' OR '));
+    expect(orQuery).toBeDefined();
+    expect(orQuery).toContain('ontalovanky~2');
+    expect(orQuery).toContain('pratchett~2');
+  });
+
+  const catalog = (records: Array<[string, string]>) =>
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) =>
+      String(url).includes('knihovny.cz')
+        ? knihovnyResponse(records.map(([title, author]) => ({ title, ...(author ? { authors: { primary: { [author]: [] } } } : {}) })))
+        : ({ ok: false } as Response)
+    );
+
+  it('does not take a common first name alone for the author being on the cover', () => {
+    const cover = 'JIŘÍ ŠULC\nMosty do\nTEL AVIVU';
+    expect(isRelevantMatch(book('Mosty', 'Jiří Láznička'), cover)).toBe(false);
+    expect(isRelevantMatch(book('Mosty do Tel Avivu', 'Jiří Šulc'), cover)).toBe(true);
+    expect(isRelevantMatch(book('Kate : budoucí královna', 'Katie Nicholl'), 'KATE MORTONOVÁ\nHodinářova dcera')).toBe(false);
+    // A short surname still counts next to the first name.
+    expect(isRelevantMatch(book('Prosinec', 'Viktor Dyk'), 'VIKTOR DYK\nProsinec')).toBe(true);
+    // A rare first name does, and so does a surname that is also a first name.
+    expect(isRelevantMatch(book('Nokturna', 'Kazuo Ishiguro'), 'Kazuo\nokturna')).toBe(true);
+    expect(isRelevantMatch(book('Wildcards', 'George R. R. Martin'), 'MARTIN\nWILDCARDS')).toBe(true);
+  });
+
+  it('reads ", aneb," subtitles, and "Karel IV." does not end a title', () => {
+    expect(
+      isRelevantMatch(book('Židáci města Pitěru, aneb, Truchlivé debaty při svíčkách', 'Arkadij Natanovič Strugackij'), 'ŽIDÁCI MĚSTA PITĚRU\nArkadij a Boris Strugačtí')
+    ).toBe(true);
+    const cover = 'Karel IV a jeho Praha';
+    expect(scoreCandidate(book('Karel IV. a jeho Praha', 'Alena Ježková'), cover)).toBeGreaterThan(
+      scoreCandidate(book('Karel IV. a jeho rodina : katalog výstavy', 'Emanuel Vlček'), cover)
+    );
+  });
+
+  it('does not take a title made of the author’s name, declined or not, for the book', () => {
+    const cover = 'HALINA PAWLOWSKA\nSEM SE';
+    const guess = { title: 'SEM SE', author: 'HALINA PAWLOWSKA' };
+    expect(scoreCandidate(book('Banánové rybičky Haliny Pawlovské', 'Halina Pawlowská'), cover, guess)).toBe(0);
+    expect(scoreCandidate(book('Iva Pekárková.', ''), 'iva pekárková\nsoubor povídek')).toBe(0);
+  });
+
+  it('reads a surname with the Czech feminine ending, and a short title word next to the author', () => {
+    expect(isRelevantMatch(book('Rezistence', 'Veronica Roth'), 'VERONICA ROTHOVÁ\nREZISTENCE')).toBe(true);
+    expect(isRelevantMatch(book('Jana Eyrová', 'Charlotte Brontëová'), 'CHARLOTTE BRONTË\nJana Eyrová')).toBe(true);
+    expect(isRelevantMatch(book('Pravda, nebo lež', 'Colleen Hoover'), 'HOOVER\nlez')).toBe(true);
+  });
+
+  it('does not count a quoted author or OCR debris that looks like a name against the title', () => {
+    const marlowe = 'RAYMOND CHANDLER\nŽivot podle\nPhila Marlowa';
+    const guess = { title: 'Život podle', author: 'RAYMOND CHANDLER' };
+    expect(scoreCandidate(book('Život podle Phila Marlowa : soubor citátů z Raymonda Chandlera', 'Raymond Chandler'), marlowe, guess)).toBeGreaterThan(
+      scoreCandidate(book('Poslední případ Phila Marlowa', 'Raymond Chandler'), marlowe, guess)
+    );
+    const potter = 'J. K. ROWLINGOVÁ\nPARRY Porrek\nHARRY\nPrinc dvojí krve';
+    const potterGuess = { title: 'Princ dvojí krve', author: 'J. K. ROWLINGOVÁ, PARRY Porrek' };
+    expect(scoreCandidate(book('Harry Potter a princ dvojí krve', 'J. K. Rowling'), potter, potterGuess)).toBeGreaterThan(40);
+  });
+
+  it('takes co-authors printed on the cover for one book', async () => {
+    catalog([
+      ['Krtek a paraplíčko', 'Zdeněk Miler'],
+      ['Krtek a paraplíčko', 'Hana Doskočilová'],
+    ]);
+    const { confident } = await resolveBookFromText('Zdeněk Miler\nHana Doskočilová\nKrtek a paraplíčko');
+    expect(confident).toBe(true);
+  });
+
+  it('prefers the book to its review or audiobook', () => {
+    const cover = 'ČEKÁNÍ NA KOCOURA\nMICHAELA KLEVISOVÁ';
+    const real = scoreCandidate(book('Čekání na kocoura', 'Michaela Klevisová'), cover);
+    expect(real).toBeGreaterThan(scoreCandidate(book('Michaela Klevisová, Čekání na kocoura.', ''), cover) + 8);
+    const lichozrouti = 'Pavel Šrut\nLICHOŽROUTI';
+    expect(scoreCandidate(book('Lichožrouti', 'Pavel Šrut'), lichozrouti)).toBeGreaterThan(
+      scoreCandidate(book('Lichožrouti [zvukový záznam]', 'Pavel Šrut'), lichozrouti) + 10
+    );
+  });
+
+  it('skips series lines, blurbs, publishers and a school library stamp', async () => {
+    catalog([
+      ['Pán modrého meče', 'Ondřej Neff'],
+      ['Knižní klub', ''],
+      ['Pilíře země', 'Ken Follett'],
+      ['Školní knihovna : příručka pro knihovníky', 'Jana Nová'],
+      ['Operace Armagedon', 'Ondřej Neff'],
+    ]);
+    // With the title unreadable, none of them may stand in for it.
+    expect((await resolveBookFromText('ONDŘEJ NEFF\nZE SÉRIE PÁN MODRÉHO MEČE\nKNIŽNÍ KLUB')).confident).toBe(false);
+    expect((await resolveBookFromText('KEN FOLLETT\nAUTOR PILÍŘŮ ZEMĚ\nŠkolní knihovna ZŠ Pod Lipami')).confident).toBe(false);
+    const cover = 'ONDŘEJ NEFF\nOPERACE ARMAGEDON\nZE SÉRIE PÁN MODRÉHO MEČE\nAUTOR PILÍŘŮ ZEMĚ\nKNIŽNÍ KLUB\nŠkolní knihovna ZŠ Pod Lipami';
+    const { result, confident } = await resolveBookFromText(cover);
+    expect(confident).toBe(true);
+    expect(result.title).toBe('Operace Armagedon');
+  });
+
+  it('prefers the edition whose accents the cover shows, and a translation does not make it doubtful', async () => {
+    catalog([
+      ['Vyhnanie Gerty Schnirch', 'Kateřina Tučková'],
+      ['Vyhnání Gerty Schnirch', 'Tučková Kateřina'],
+      ['Vyhnání Gerty Schnirch', 'Kateřina Tučková, 1980-'],
+      ['Gerta : a novel', 'Kateřina Tučková'],
+    ]);
+    const { result, confident } = await resolveBookFromText('KATEŘINA TUČKOVÁ\nyhnání Gerty Schnirch');
+    expect(confident).toBe(true);
+    expect(result.title).toBe('Vyhnání Gerty Schnirch');
+  });
+
+  it('offers two different books the cover fits equally as a guess, not an answer', async () => {
+    catalog([
+      ['Měsíc mého života', 'Ondřej Neff'],
+      ['Rock mého života', 'Ondřej Neff'],
+    ]);
+    const tie = await resolveBookFromText('ONDŘEJ NEFF\nRUCK MÉHO ŽIVOTA');
+    expect(tie.confident).toBe(false);
+    expect(tie.candidate?.title).toBe('Rock mého života');
+  });
+
+  it('does not doubt a bilingual edition because the catalog lists its titles in either order', async () => {
+    catalog([
+      ["What's so special about Christmas, anyway? = Něco na těch Vánocích být musí", 'Michal Viewegh'],
+      ["Něco na těch Vánocích být musí = What's so special about Christmas, anyway?", 'Viewegh, Michal, 1962-'],
+    ]);
+    const { confident } = await resolveBookFromText("MICHAL VIEWEGH\nNěco na těch Vánocích být musí\nWhat's so special about Christmas, anyway?");
+    expect(confident).toBe(true);
   });
 
   it('ocrLinesFromBlocks flattens Tesseract blocks into lines with their height', () => {

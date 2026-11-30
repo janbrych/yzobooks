@@ -2,12 +2,22 @@
 
 import React, { useRef, useState, useEffect, useCallback } from 'react';
 import { Camera, RefreshCw, X, Check, Sparkles } from 'lucide-react';
-import { processImageOrQuery, resolveBookFromBarcode, BookSearchResult, type BarcodeResolution } from '@/lib/scanner';
+import {
+  recognizeImage,
+  resolveBookFromBarcode,
+  resolveBookFromPasses,
+  BookSearchResult,
+  type BarcodeResolution,
+  type OcrPass,
+  type TextResolution,
+} from '@/lib/scanner';
 import { ocrPasses } from '@/lib/imagePreprocessing';
 import { toast } from '@/lib/toast';
 import { decodeLiveFrame, decodePhoto, rgbaToGray, type GrayImage } from '@/lib/barcodeDecode';
 
 const LIVE_SCAN_INTERVAL_MS = 300;
+// A catalog hit this good is offered in the form even when not confident.
+const LIKELY_SCORE = 20;
 // Frames are read at up to this size: the decoder scales the whole frame down
 // itself and uses the full resolution to read a small code in the centre.
 const LIVE_FRAME_MAX_SIDE = 1920;
@@ -389,7 +399,7 @@ export function CameraModal({ isOpen, onClose, onRecognized }: CameraModalProps)
               return;
             }
             // No barcode found — reuse the same drawn canvas for the OCR
-            // passes (small, inverted, unprocessed, full size).
+            // passes (negative, adaptive threshold, color channels).
             ocrImages = ocrPasses(canvas);
           }
         } catch {
@@ -420,27 +430,40 @@ export function CameraModal({ isOpen, onClose, onRecognized }: CameraModalProps)
 
       // Fallback to client-side recognition (for GitHub Pages / static export,
       // server offline, or when the server call above found no confident match).
-      // Each pass reads covers the others miss; stop at the first confident
-      // match and otherwise keep the first pass's guess for the form.
-      let clientResult: Awaited<ReturnType<typeof processImageOrQuery>> | null = null;
-      for (const image of ocrImages) {
-        const attempt = await processImageOrQuery({ image });
-        if (!clientResult || attempt.confident) clientResult = attempt;
-        if (attempt.confident) break;
+      // Each pass reads words the others miss: after every pass, look the book
+      // up from everything read so far, and stop at the first confident match.
+      // The next pass is OCR'd while the catalog is searched for the last one.
+      const read: OcrPass[] = [];
+      let clientResult: TextResolution | null = null;
+      let nextPass = recognizeImage(ocrImages[0]);
+      for (let i = 0; i < ocrImages.length; i++) {
+        read.push(await nextPass);
+        if (i + 1 < ocrImages.length) nextPass = recognizeImage(ocrImages[i + 1]);
+        clientResult = await resolveBookFromPasses(read, capturedImage, { lastPass: i === ocrImages.length - 1 });
+        if (clientResult.confident) break;
       }
       if (clientResult && clientResult.result) {
+        // Not sure, but the catalog had a plausible book: a better starting
+        // point for the form than the raw OCR text (the warning below stays).
+        const likely = !clientResult.confident && clientResult.candidate && (clientResult.score ?? 0) >= LIKELY_SCORE;
+        const shown = likely && clientResult.candidate ? clientResult.candidate : clientResult.result;
         // Without a catalog cover the recognizer falls back to the image it
         // read — a small grayscale OCR pass; show the real photo instead.
-        const coverUrl = clientResult.result.coverUrl;
+        const coverUrl = shown.coverUrl;
         onRecognized({
-          ...clientResult.result,
+          ...shown,
           coverUrl: !coverUrl || ocrImages.includes(coverUrl) ? capturedImage : coverUrl,
         });
         handleClose();
         if (!clientResult.confident) {
           // Still no confident match anywhere — let the user know the form
-          // was pre-filled from raw OCR text and needs a manual check.
-          toast('Knihu se nepodařilo jednoznačně rozpoznat – zkontrolujte údaje nebo opište ISBN.', { tone: 'warning', duration: 5000 });
+          // needs a manual check.
+          toast(
+            likely
+              ? 'Knihu jsme nejspíš poznali, ale jistí si nejsme – zkontrolujte údaje.'
+              : 'Knihu se nepodařilo jednoznačně rozpoznat – zkontrolujte údaje nebo opište ISBN.',
+            { tone: 'warning', duration: 5000 }
+          );
         }
       } else {
         toast('Z fotky se nepodařilo knihu rozpoznat.', { tone: 'warning' });

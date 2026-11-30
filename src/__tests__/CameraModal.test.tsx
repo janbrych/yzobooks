@@ -18,6 +18,12 @@ vi.mock('@/lib/scanner', async (importOriginal) => {
   const actual = await importOriginal<typeof scanner>();
   return {
     ...actual,
+    recognizeImage: vi.fn().mockResolvedValue({ text: 'Mocked Book' }),
+    resolveBookFromPasses: vi.fn().mockResolvedValue({
+      result: { title: 'Mocked Book', author: 'Mock Author', coverUrl: 'http://example.com/cover.jpg' },
+      confident: true,
+      rawText: 'Mocked Book',
+    }),
     processImageOrQuery: vi.fn().mockResolvedValue({
       result: {
         title: 'Mocked Book',
@@ -402,6 +408,7 @@ describe('CameraModal Component Lifecycle & Regression Tests', () => {
 
     expect(screen.getByText('Hledám čárový kód… Obálku vyfoťte tlačítkem.')).toBeInTheDocument();
     expect(scanner.processImageOrQuery).not.toHaveBeenCalled();
+    expect(scanner.recognizeImage).not.toHaveBeenCalled();
     expect(handleRecognized).not.toHaveBeenCalled();
   });
 });
