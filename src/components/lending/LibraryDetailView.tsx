@@ -19,14 +19,20 @@ import {
   Users,
   BookCopy,
   LogIn,
+  ScanBarcode,
 } from 'lucide-react';
 import { BookCover } from '@/components/BookImages';
 import { DueChip } from '@/components/lending/LoanCountdown';
 import { LibraryFormModal } from '@/components/lending/LibraryFormModal';
 import { CatalogBookModal, type ShelfBook } from '@/components/lending/CatalogBookModal';
+import { ScanBookCodeModal } from '@/components/lending/ScanBookCodeModal';
+import { BookLocationModal } from '@/components/lending/BookLocationModal';
+import { LibraryLayoutEditor } from '@/components/lending/LibraryLayoutEditor';
+import { ShelfSelect } from '@/components/ShelfSelect';
 import { RuleChips, SectionCard, Spinner, useAction } from '@/components/lending/ui';
 import { useNow } from '@/lib/useNow';
 import {
+  bookLocation,
   countdown,
   czPlural,
   daysWord,
@@ -39,11 +45,12 @@ import {
   type CatalogBook,
   type LibraryDetail,
   type LibraryInput,
+  type LibraryLayout,
 } from '@/lib/lending';
 import type { LendingBackend } from '@/lib/lendingClient';
 import { toast } from '@/lib/toast';
 
-type Tab = 'catalog' | 'loans' | 'members';
+type Tab = 'catalog' | 'shelves' | 'loans' | 'members';
 
 interface LibraryDetailViewProps {
   lending: LendingBackend;
@@ -62,6 +69,9 @@ export function LibraryDetailView({ lending, libraryId, shelfBooks, onBack, onLo
   const [editing, setEditing] = useState(false);
   const [addingBook, setAddingBook] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  // The book being borrowed (scanning its code) and the one being looked for.
+  const [scanBook, setScanBook] = useState<CatalogBook | null>(null);
+  const [locateBook, setLocateBook] = useState<CatalogBook | null>(null);
   const { busy, run } = useAction();
   const now = useNow(30_000);
 
@@ -92,8 +102,9 @@ export function LibraryDetailView({ lending, libraryId, shelfBooks, onBack, onLo
     return () => clearInterval(id);
   }, [pending, lending, libraryId]);
 
+  // The place counts too: "regál a" lists what stands in Regál A.
   const books = useMemo(
-    () => (library ? library.books.filter((b) => matchesQuery([b.title, b.author, b.isbn], query)) : []),
+    () => (library ? library.books.filter((b) => matchesQuery([b.title, b.author, b.isbn, bookLocation(library.layout, b.shelfId)], query)) : []),
     [library, query]
   );
 
@@ -141,18 +152,34 @@ export function LibraryDetailView({ lending, libraryId, shelfBooks, onBack, onLo
 
   const saveRules = async (input: LibraryInput) => act('rules', () => lending.updateLibrary(library.id, input), 'Pravidla uložena');
 
-  const borrow = async (book: CatalogBook) => {
+  // Borrowing starts with finding the book on its shelf and scanning its code.
+  const startBorrow = (book: CatalogBook) => {
+    if (!book.isbn) {
+      toast('Tahle kniha nemá v katalogu čárový kód, půjčí ti ji knihovník.', { tone: 'warning' });
+      return;
+    }
+    setLocateBook(null);
+    setScanBook(book);
+  };
+
+  const borrowScanned = async (book: CatalogBook, code: string) => {
     let dueAt: string | null = null;
     const ok = await act(
       `borrow:${book.id}`,
       async () => {
-        dueAt = (await lending.borrow(library.id, book.id)).dueAt;
+        dueAt = (await lending.borrow(library.id, book.id, code)).dueAt;
       },
       undefined,
       true
     );
-    if (ok && dueAt) toast(`Půjčeno: ${book.title} · vrať do ${formatDate(dueAt)}`, { tone: 'success' });
+    if (ok && dueAt) {
+      toast(`Půjčeno: ${book.title} · vrať do ${formatDate(dueAt)}`, { tone: 'success' });
+      setTimeout(() => setScanBook(null), 900);
+    }
+    return ok;
   };
+
+  const saveLayout = (layout: LibraryLayout) => act('layout', () => lending.setLayout(library.id, layout));
 
   return (
     <div className="flex flex-col gap-4 animate-rise">
@@ -208,10 +235,11 @@ export function LibraryDetailView({ lending, libraryId, shelfBooks, onBack, onLo
       />
 
       {library.isOwner && (
-        <div role="tablist" aria-label="Správa knihovny" className="grid grid-cols-3 gap-1 p-1 rounded-2xl bg-slate-900/80 border border-slate-800">
+        <div role="tablist" aria-label="Správa knihovny" className="grid grid-cols-4 gap-1 p-1 rounded-2xl bg-slate-900/80 border border-slate-800">
           {(
             [
               ['catalog', 'Katalog', library.books.length, false],
+              ['shelves', 'Regály', library.layout.bookcases.length, false],
               ['loans', 'Výpůjčky', library.loans?.length ?? 0, false],
               ['members', 'Členové', library.members?.length ?? 0, pendingMembers > 0],
             ] as const
@@ -271,7 +299,9 @@ export function LibraryDetailView({ lending, libraryId, shelfBooks, onBack, onLo
                   library={library}
                   canBorrow={state === 'active'}
                   busy={busy}
-                  onBorrow={() => borrow(book)}
+                  onBorrow={() => startBorrow(book)}
+                  onLocate={() => setLocateBook(book)}
+                  onSetShelf={(shelfId) => act(`shelf:${book.id}`, () => lending.setBookShelf(library.id, book.id, shelfId))}
                   onSetCopies={(copies) => act(`copies:${book.id}`, () => lending.setCopies(library.id, book.id, copies))}
                   onRemove={() => act(`remove:${book.id}`, () => lending.removeBook(library.id, book.id), `Odebráno: ${book.title}`)}
                 />
@@ -280,6 +310,8 @@ export function LibraryDetailView({ lending, libraryId, shelfBooks, onBack, onLo
           )}
         </SectionCard>
       )}
+
+      {library.isOwner && tab === 'shelves' && <LibraryLayoutEditor library={library} onSave={saveLayout} />}
 
       {library.isOwner && tab === 'loans' && (
         <SectionCard className="p-4 flex flex-col gap-2">
@@ -441,7 +473,34 @@ export function LibraryDetailView({ lending, libraryId, shelfBooks, onBack, onLo
         open={addingBook}
         onClose={() => setAddingBook(false)}
         shelfBooks={shelfBooks}
+        bookcases={library.layout.bookcases}
         onAdd={(book) => act('addBook', () => lending.addBook(library.id, book), `Přidáno do katalogu: ${book.title}`)}
+      />
+
+      <BookLocationModal
+        open={locateBook !== null}
+        book={locateBook}
+        library={library}
+        onClose={() => setLocateBook(null)}
+        onBorrow={
+          locateBook && state === 'active' && locateBook.available > 0 && !locateBook.myLoanId ? () => startBorrow(locateBook) : undefined
+        }
+      />
+
+      <ScanBookCodeModal
+        open={scanBook !== null}
+        book={scanBook}
+        location={scanBook ? bookLocation(library.layout, scanBook.shelfId) : null}
+        onShowMap={
+          scanBook && library.layout.map && bookLocation(library.layout, scanBook.shelfId)
+            ? () => {
+                setLocateBook(scanBook);
+                setScanBook(null);
+              }
+            : undefined
+        }
+        onClose={() => setScanBook(null)}
+        onCode={(code) => (scanBook ? borrowScanned(scanBook, code) : Promise.resolve(false))}
       />
     </div>
   );
@@ -546,6 +605,8 @@ function CatalogRow({
   canBorrow,
   busy,
   onBorrow,
+  onLocate,
+  onSetShelf,
   onSetCopies,
   onRemove,
 }: {
@@ -554,13 +615,16 @@ function CatalogRow({
   canBorrow: boolean;
   busy: string | null;
   onBorrow: () => void;
+  onLocate: () => void;
+  onSetShelf: (shelfId: string | null) => void;
   onSetCopies: (copies: number) => void;
   onRemove: () => void;
 }) {
   const atLimit = library.myActiveLoans >= library.maxLoans;
   const onLoan = book.copies - book.available;
+  const location = bookLocation(library.layout, book.shelfId);
   return (
-    <li className="flex items-center gap-3 py-3">
+    <li className="flex flex-wrap items-center gap-x-3 gap-y-2 py-3">
       <BookCover src={book.coverUrl} title={book.title} author={book.author} compact className="w-10 aspect-[2/3] rounded-md shrink-0 ring-1 ring-white/5" />
       <div className="min-w-0 flex-1 flex flex-col gap-0.5">
         <p className="text-sm text-slate-100 leading-snug line-clamp-2">{book.title}</p>
@@ -572,6 +636,14 @@ function CatalogRow({
               ? `Vše půjčené · první se vrací ${formatShortDate(book.nextFreeAt)}`
               : 'Vše půjčené'}
         </p>
+        {location && !library.isOwner && (
+          <button
+            onClick={onLocate}
+            className="self-start inline-flex items-center gap-1 rounded-lg bg-amber-500/10 border border-amber-500/25 px-1.5 py-0.5 text-[11px] font-medium text-amber-200 hover:bg-amber-500/20"
+          >
+            <MapPin size={11} /> {location}
+          </button>
+        )}
       </div>
 
       {library.isOwner && (
@@ -623,14 +695,31 @@ function CatalogRow({
                   ? 'Všechny výtisky jsou půjčené'
                   : atLimit
                     ? `Máš půjčeno maximum (${library.maxLoans})`
-                    : `Půjčit na ${library.loanDays} ${daysWord(library.loanDays)}`
+                    : `Najdi knihu a naskenuj její kód · půjčíš ji na ${library.loanDays} ${daysWord(library.loanDays)}`
             }
             className="shrink-0 inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-semibold transition-colors disabled:bg-slate-800 disabled:text-slate-500 disabled:cursor-not-allowed"
           >
-            {busy === `borrow:${book.id}` ? <Spinner size={12} /> : null} Půjčit
+            {busy === `borrow:${book.id}` ? <Spinner size={12} /> : <ScanBarcode size={12} />} Půjčit
           </button>
         )
       ) : null}
+
+      {library.isOwner && (
+        <div className="basis-full pl-[52px]">
+          {library.layout.bookcases.some((c) => c.shelves.length > 0) ? (
+            <ShelfSelect
+              locations={library.layout.bookcases}
+              value={book.shelfId}
+              onChange={onSetShelf}
+              label={`Kde stojí ${book.title}`}
+              className="!py-1.5 !text-xs"
+            />
+          ) : (
+            <p className="text-[11px] text-slate-500">Kde kniha stojí, nastavíš, až přidáš regály a police.</p>
+          )}
+          {!book.isbn && <p className="mt-1 text-[11px] text-amber-300/80">Bez čárového kódu si ji čtenáři sami nepůjčí.</p>}
+        </div>
+      )}
     </li>
   );
 }

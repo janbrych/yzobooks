@@ -9,9 +9,11 @@ import {
   LendingError,
   availableCopies,
   borrowBlocker,
+  borrowCodeProblem,
   clampCopies,
   compareLibraries,
   compareMembers,
+  findShelfIn,
   isMembershipActive,
   isOverdue,
   isSameTitle,
@@ -20,9 +22,11 @@ import {
   membershipExpiry,
   membershipState,
   needsApproval,
+  parseLayout,
   renewBlocker,
   renewedDueDate,
   sanitizeCatalogBook,
+  sanitizeLayout,
   sanitizeLibraryInput,
   sortLoans,
   type CatalogBook,
@@ -35,6 +39,8 @@ import {
 } from '@/lib/lending';
 
 const HISTORY_MS = 90 * DAY_MS;
+// A layout is a few bookcases and a floor plan; anything bigger is a mistake.
+const LAYOUT_MAX_CHARS = 200_000;
 
 type Tx = Prisma.TransactionClient;
 type UserName = Pick<User, 'name' | 'email'>;
@@ -145,6 +151,7 @@ export async function getLibraryDetail(userId: string, id: string): Promise<Libr
         author: b.author,
         isbn: b.isbn,
         coverUrl: b.coverUrl,
+        shelfId: b.shelfId,
         copies: b.copies,
         available,
         nextFreeAt: available === 0 && firstBack ? new Date(firstBack).toISOString() : null,
@@ -154,6 +161,7 @@ export async function getLibraryDetail(userId: string, id: string): Promise<Libr
   const detail: LibraryDetail = {
     ...summary,
     books,
+    layout: parseLayout(lib.layout),
     myActiveLoans: lib.books.reduce((n, b) => n + b.loans.filter((l) => l.userId === userId).length, 0),
   };
   if (summary.isOwner) {
@@ -251,7 +259,8 @@ export async function removeMember(userId: string, libraryId: string, membership
 export async function addCatalogBook(userId: string, libraryId: string, input: Record<string, unknown>): Promise<void> {
   const book = sanitizeCatalogBook(input);
   await prisma.$transaction(async (tx) => {
-    await ownedLibrary(tx, userId, libraryId);
+    const lib = await ownedLibrary(tx, userId, libraryId);
+    const shelfId = findShelfIn(parseLayout(lib.layout), book.shelfId) ? book.shelfId : null;
     const existing = await tx.libraryBook.findMany({ where: { libraryId } });
     const same = existing.find((b) => isSameTitle(b, book));
     if (same) {
@@ -261,11 +270,36 @@ export async function addCatalogBook(userId: string, libraryId: string, input: R
           copies: Math.min(999, same.copies + book.copies),
           coverUrl: same.coverUrl || book.coverUrl,
           isbn: same.isbn || book.isbn,
+          shelfId: same.shelfId || shelfId,
         },
       });
     } else {
-      await tx.libraryBook.create({ data: { ...book, libraryId } });
+      await tx.libraryBook.create({ data: { ...book, shelfId, libraryId } });
     }
+  });
+}
+
+// The librarian's bookcases, shelves and floor plan. Books on a shelf that is
+// gone lose their place rather than point at nothing.
+export async function setLayout(userId: string, libraryId: string, input: unknown): Promise<void> {
+  const layout = sanitizeLayout(input);
+  const json = JSON.stringify(layout);
+  if (json.length > LAYOUT_MAX_CHARS) throw new LendingError('Plán knihovny je moc velký.', 413);
+  const shelfIds = layout.bookcases.flatMap((c) => c.shelves.map((s) => s.id));
+  await prisma.$transaction(async (tx) => {
+    await ownedLibrary(tx, userId, libraryId);
+    await tx.library.update({ where: { id: libraryId }, data: { layout: json } });
+    await tx.libraryBook.updateMany({ where: { libraryId, shelfId: { notIn: shelfIds } }, data: { shelfId: null } });
+  });
+}
+
+export async function setBookShelf(userId: string, libraryId: string, bookId: string, shelfId: unknown): Promise<void> {
+  await prisma.$transaction(async (tx) => {
+    const lib = await ownedLibrary(tx, userId, libraryId);
+    await catalogBook(tx, libraryId, bookId);
+    const id = typeof shelfId === 'string' && shelfId ? shelfId : null;
+    if (id && !findShelfIn(parseLayout(lib.layout), id)) throw new LendingError('Taková police v knihovně není.', 404);
+    await tx.libraryBook.update({ where: { id: bookId }, data: { shelfId: id } });
   });
 }
 
@@ -294,11 +328,14 @@ export async function removeCatalogBook(userId: string, libraryId: string, bookI
   });
 }
 
-export async function borrowBook(userId: string, libraryId: string, bookId: string): Promise<LoanInfo> {
+// The reader borrows by scanning the barcode of the copy in their hands.
+export async function borrowBook(userId: string, libraryId: string, bookId: string, code: unknown): Promise<LoanInfo> {
   // One transaction, so two readers can't both take the last copy.
   return prisma.$transaction(async (tx) => {
     const lib = await findLibrary(tx, libraryId);
     const book = await catalogBook(tx, libraryId, bookId);
+    const codeProblem = borrowCodeProblem(book, typeof code === 'string' ? code : null);
+    if (codeProblem) throw new LendingError(codeProblem, 422);
     const now = new Date();
     const [membership, bookLoans, mine] = await Promise.all([
       tx.membership.findUnique({ where: { libraryId_userId: { libraryId, userId } } }),

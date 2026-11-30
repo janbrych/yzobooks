@@ -10,7 +10,9 @@ import {
   leaveLibrary,
   removeCatalogBook,
   removeMember,
+  setBookShelf,
   setCopies,
+  setLayout,
   updateLibrary,
 } from '@/lib/lendingServer';
 
@@ -64,8 +66,14 @@ export async function POST(req: Request, { params }: Context) {
       case 'removeBook':
         await removeCatalogBook(userId, id, asString(body.bookId));
         break;
+      case 'setLayout':
+        await setLayout(userId, id, body.layout);
+        break;
+      case 'setShelf':
+        await setBookShelf(userId, id, asString(body.bookId), body.shelfId);
+        break;
       case 'borrow':
-        return { loan: await borrowBook(userId, id, asString(body.bookId)) };
+        return { loan: await borrowBook(userId, id, asString(body.bookId), body.code) };
       default:
         throw new LendingError('Neznámá akce.');
     }

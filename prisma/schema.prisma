@@ -55,6 +55,7 @@ model Library {
   membershipFee    Int           @default(0) // CZK per membership period, 0 = free
   membershipMonths Int           @default(12) // how long a paid membership lasts
   requiresApproval Boolean       @default(true) // librarian confirms each new member (and that the fee was paid)
+  layout           String? // JSON: bookcases with shelves and the floor plan (lib/lending.ts LibraryLayout)
   ownerId          String
   owner            User          @relation("LibraryOwner", fields: [ownerId], references: [id], onDelete: Cascade)
   books            LibraryBook[]
@@ -74,6 +75,7 @@ model LibraryBook {
   isbn      String?
   coverUrl  String?
   copies    Int      @default(1)
+  shelfId   String? // a shelf of the library's layout
   loans     Loan[]
   createdAt DateTime @default(now())
 }

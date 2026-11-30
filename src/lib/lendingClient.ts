@@ -7,6 +7,7 @@ import {
   type CatalogBookInput,
   type LibraryDetail,
   type LibraryInput,
+  type LibraryLayout,
   type LibrarySummary,
   type LoanInfo,
   type MembershipInfo,
@@ -28,7 +29,11 @@ export interface LendingBackend {
   addBook(libraryId: string, book: CatalogBookInput): Promise<void>;
   setCopies(libraryId: string, bookId: string, copies: number): Promise<void>;
   removeBook(libraryId: string, bookId: string): Promise<void>;
-  borrow(libraryId: string, bookId: string): Promise<LoanInfo>;
+  // Librarian: the bookcases, shelves and floor plan, and where a title stands.
+  setLayout(libraryId: string, layout: LibraryLayout): Promise<void>;
+  setBookShelf(libraryId: string, bookId: string, shelfId: string | null): Promise<void>;
+  // `code`: the barcode the reader scanned on the book (lending.ts borrowCodeProblem).
+  borrow(libraryId: string, bookId: string, code: string): Promise<LoanInfo>;
   myLoans(): Promise<LoanInfo[]>;
   renew(loanId: string): Promise<LoanInfo>;
   returnLoan(loanId: string): Promise<void>;
@@ -81,7 +86,13 @@ export const serverLending: LendingBackend = {
   removeBook: async (libraryId, bookId) => {
     await libraryAction(libraryId, { action: 'removeBook', bookId });
   },
-  borrow: async (libraryId, bookId) => (await libraryAction<{ loan: LoanInfo }>(libraryId, { action: 'borrow', bookId })).loan,
+  setLayout: async (libraryId, layout) => {
+    await libraryAction(libraryId, { action: 'setLayout', layout });
+  },
+  setBookShelf: async (libraryId, bookId, shelfId) => {
+    await libraryAction(libraryId, { action: 'setShelf', bookId, shelfId });
+  },
+  borrow: async (libraryId, bookId, code) => (await libraryAction<{ loan: LoanInfo }>(libraryId, { action: 'borrow', bookId, code })).loan,
   myLoans: async () => (await call<{ loans: LoanInfo[] }>('/api/loans')).loans,
   renew: async (loanId) =>
     (await call<{ loan: LoanInfo }>(`/api/loans/${encodeURIComponent(loanId)}`, { method: 'POST', body: { action: 'renew' } })).loan,

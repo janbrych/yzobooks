@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import {
+  borrowCodeProblem,
+  bookLocation,
+  codeMatchesBook,
+  normalizeBookCode,
+  parseLayout,
+  sanitizeLayout,
   DAY_MS,
   DEFAULT_RULES,
   LendingError,
@@ -135,5 +141,41 @@ describe('lending rules', () => {
       { id: 'soon', dueAt: at(2).toISOString(), returnedAt: null },
     ];
     expect(sortLoans(loans).map((l) => l.id)).toEqual(['soon', 'later', 'returned']);
+  });
+
+  it('compares book codes however they are printed', () => {
+    expect(normalizeBookCode('978-80-257-1949-7')).toBe('9788025719497');
+    // An ISBN-10 is the same book as its ISBN-13.
+    expect(normalizeBookCode('0-306-40615-2')).toBe('9780306406157');
+    expect(codeMatchesBook({ isbn: '0306406152' }, '9780306406157')).toBe(true);
+    expect(codeMatchesBook({ isbn: '9788025719497' }, '9788027419470')).toBe(false);
+    expect(codeMatchesBook({ isbn: null }, '')).toBe(false);
+    expect(borrowCodeProblem({ title: 'Hobit', isbn: null }, '9788025719497')).toMatch(/knihovník/);
+    expect(borrowCodeProblem({ title: 'Hobit', isbn: '9788025719497' }, '9788027419470')).toMatch(/nepatří ke knize „Hobit“/);
+    expect(borrowCodeProblem({ title: 'Hobit', isbn: '9788025719497' }, '9788025719497')).toBeNull();
+  });
+
+  it('keeps only a sound layout from the client', () => {
+    const layout = sanitizeLayout({
+      bookcases: [
+        { id: 'a', name: '  Regál   A ', shelves: [{ id: 's1', name: 'Police 1' }, { id: 's1', name: 'twice' }, { id: 'bad id!', name: 'x' }] },
+        { id: 'a', name: 'duplicate' },
+        { id: 'b', name: '' },
+        'junk',
+      ],
+      map: {
+        room: { w: 100000, h: 400 },
+        door: { x: 200, y: 400 },
+        spots: { a: { x: 10, y: 10, w: 100, h: 50 }, ghost: { x: 0, y: 0, w: 10, h: 10 } },
+        items: [{ id: 'desk', type: 'desk', x: 1, y: 2, w: 3, h: 4 }, { id: 'x', type: '<script>', x: 0, y: 0, w: 1, h: 1 }],
+      },
+    });
+    expect(layout.bookcases).toEqual([{ id: 'a', name: 'Regál A', shelves: [{ id: 's1', name: 'Police 1' }] }]);
+    expect(layout.map?.room).toEqual({ w: 5000, h: 400 });
+    expect(Object.keys(layout.map!.spots)).toEqual(['a']);
+    expect(layout.map?.items?.map((i) => i.id)).toEqual(['desk']);
+    expect(bookLocation(layout, 's1')).toBe('Regál A → Police 1');
+    expect(bookLocation(layout, 'gone')).toBeNull();
+    expect(parseLayout('{not json')).toEqual({ bookcases: [], map: null });
   });
 });

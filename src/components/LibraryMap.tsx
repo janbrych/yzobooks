@@ -61,6 +61,12 @@ interface LibraryMapProps {
   onDeleteBookcase?: (id: string) => void;
   onAddShelf?: (id: string) => void;
   onScanShelf?: (shelfId: string) => void;
+  // A library's own plan instead of this device's (a lending library's map,
+  // stored with the library): `map` is shown and `onMapChange` stores edits.
+  map?: LibraryMapData | null;
+  onMapChange?: (map: LibraryMapData) => void;
+  // Only look: no "Upravit mapu" (a reader finding a book).
+  readOnly?: boolean;
 }
 
 type Selection = { kind: 'case' | 'item'; id: string } | { kind: 'door' } | null;
@@ -183,6 +189,9 @@ function NameField({ value, onSave, label }: { value: string; onSave: (v: string
 // the handles, add furniture, undo.
 export function LibraryMap(props: LibraryMapProps) {
   const { bookcases, counts, shelfCounts, selectedId, shelfName, bookTitle, onSelect } = props;
+  const controlled = props.map !== undefined;
+  const givenMap = props.map;
+  const onMapChange = props.onMapChange;
   const svgRef = useRef<SVGSVGElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
   const [map, setMap] = useState<LibraryMapData>(EMPTY_MAP);
@@ -197,10 +206,15 @@ export function LibraryMap(props: LibraryMapProps) {
   const pinch = useRef<{ dist: number; mid: Point; view: View } | null>(null);
 
   useEffect(() => {
+    if (controlled) {
+      setMap(givenMap ?? EMPTY_MAP);
+      return;
+    }
     const load = () => setMap(getLibraryMap());
     load();
     return subscribeLibraryMap(load);
-  }, []);
+  }, [controlled, givenMap]);
+  const persist = (next: LibraryMapData) => (controlled ? onMapChange?.(next) : saveLibraryMap(next));
 
   // Viewport shape follows the box on screen.
   useEffect(() => {
@@ -240,7 +254,7 @@ export function LibraryMap(props: LibraryMapProps) {
   const commit = (next: LibraryMapData) => {
     setHistory((h) => ({ past: [...h.past.slice(-HISTORY + 1), { ...map, spots: placed }], future: [] }));
     setMap(next);
-    saveLibraryMap(next);
+    persist(next);
   };
   // Every change stores all positions, so automatically placed bookcases
   // don't jump elsewhere when another one is moved.
@@ -255,14 +269,14 @@ export function LibraryMap(props: LibraryMapProps) {
     if (!prev) return;
     setHistory((h) => ({ past: h.past.slice(0, -1), future: [map, ...h.future] }));
     setMap(prev);
-    saveLibraryMap(prev);
+    persist(prev);
   };
   const redo = () => {
     const next = history.future[0];
     if (!next) return;
     setHistory((h) => ({ past: [...h.past, map], future: h.future.slice(1) }));
     setMap(next);
-    saveLibraryMap(next);
+    persist(next);
   };
 
   // ---- coordinates and zoom
@@ -705,9 +719,11 @@ export function LibraryMap(props: LibraryMapProps) {
               'Klepni na regál, nebo vyhledej knihu'
             )}
           </div>
-          <button onClick={openEditor} className={`shrink-0 ${TOOL}`}>
-            <Pencil size={13} /> Upravit mapu
-          </button>
+          {!props.readOnly && (
+            <button onClick={openEditor} className={`shrink-0 ${TOOL}`}>
+              <Pencil size={13} /> Upravit mapu
+            </button>
+          )}
         </div>
         <div ref={boxRef} className="relative h-[52dvh] min-h-64 max-h-[560px]">
           {svg}
