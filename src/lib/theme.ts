@@ -7,7 +7,6 @@ export type ThemePreference = 'system' | 'light' | 'dark';
 export type ResolvedTheme = 'light' | 'dark';
 
 export const THEME_STORAGE_KEY = 'yzobooks_theme';
-export const THEME_ORDER: ThemePreference[] = ['system', 'light', 'dark'];
 
 const DARK_QUERY = '(prefers-color-scheme: dark)';
 
@@ -54,8 +53,12 @@ export function applyTheme(pref: ThemePreference): ResolvedTheme {
   return resolved;
 }
 
-export function nextThemePreference(pref: ThemePreference): ThemePreference {
-  return THEME_ORDER[(THEME_ORDER.indexOf(pref) + 1) % THEME_ORDER.length];
+// One tap always flips what is on screen, light ↔ dark. Landing on the
+// device's own theme means following the device again (its evening dark
+// mode included), so there is no third "system" step that changes nothing.
+export function toggledThemePreference(pref: ThemePreference, prefersDark: boolean): ThemePreference {
+  const target: ResolvedTheme = resolveTheme(pref, prefersDark) === 'dark' ? 'light' : 'dark';
+  return target === (prefersDark ? 'dark' : 'light') ? 'system' : target;
 }
 
 export function subscribeToSystemTheme(onChange: () => void): () => void {

@@ -85,13 +85,13 @@ export function LoansView({ lending, loans, loaded, onChanged, onFindLibraries }
             ) : (
               <>
                 Máš půjčené{' '}
-                <strong className="font-semibold text-white">
+                <strong className="font-semibold text-slate-50">
                   {active.length} {czPlural(active.length, 'knihu', 'knihy', 'knih')}
                 </strong>
                 {next && (
                   <>
                     {' '}
-                    · nejdřív vracíš <span className="text-white">„{next.title}“</span>{' '}
+                    · nejdřív vracíš <span className="text-slate-50">„{next.title}“</span>{' '}
                     {countdownLabel(countdown(next.borrowedAt, next.dueAt, now))}
                   </>
                 )}
@@ -192,7 +192,7 @@ function ActiveLoanCard({ loan, index, now, busy, onRenew, onReturn }: ActiveLoa
           className="w-16 aspect-[2/3] rounded-xl shrink-0 shadow-lg shadow-black/40 ring-1 ring-white/5"
         />
         <div className="min-w-0 flex-1 flex flex-col gap-1">
-          <h3 className="font-semibold text-sm text-white leading-snug line-clamp-2">{loan.title}</h3>
+          <h3 className="font-semibold text-sm text-slate-50 leading-snug line-clamp-2">{loan.title}</h3>
           {loan.author && <p className="text-xs text-slate-400 truncate">{loan.author}</p>}
           <p className="inline-flex items-center gap-1 text-[11px] text-slate-500 truncate">
             <Landmark size={11} className="shrink-0" /> <span className="truncate">{loan.libraryName}</span>
@@ -213,7 +213,7 @@ function ActiveLoanCard({ loan, index, now, busy, onRenew, onReturn }: ActiveLoa
           <p className="flex-1 text-xs text-slate-300">Je kniha zpátky v knihovně?</p>
           <button
             onClick={() => setConfirmReturn(false)}
-            className="px-3 py-2 rounded-xl text-xs font-medium text-slate-400 hover:text-white hover:bg-slate-800"
+            className="px-3 py-2 rounded-xl text-xs font-medium text-slate-400 hover:text-slate-50 hover:bg-slate-800"
           >
             Ne
           </button>

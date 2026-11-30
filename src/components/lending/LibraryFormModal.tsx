@@ -130,12 +130,12 @@ export function LibraryFormModal({ open, onClose, onSave, initial }: LibraryForm
             <Landmark size={20} />
           </div>
           <div className="flex-1 min-w-0">
-            <h2 className="text-lg font-bold text-white leading-tight">{initial ? 'Knihovna a pravidla' : 'Založit knihovnu'}</h2>
+            <h2 className="text-lg font-bold text-slate-50 leading-tight">{initial ? 'Knihovna a pravidla' : 'Založit knihovnu'}</h2>
             <p className="text-xs text-slate-400">
               {initial ? 'Změny platí pro nové výpůjčky.' : 'Budeš její knihovník: spravuješ knihy, členy a lhůty.'}
             </p>
           </div>
-          <button type="button" aria-label="Zavřít" onClick={onClose} className="p-2 text-slate-400 hover:text-white rounded-full hover:bg-slate-800">
+          <button type="button" aria-label="Zavřít" onClick={onClose} className="p-2 text-slate-400 hover:text-slate-50 rounded-full hover:bg-slate-800">
             <X size={18} />
           </button>
         </div>

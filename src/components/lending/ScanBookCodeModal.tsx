@@ -198,10 +198,10 @@ export function ScanBookCodeModal({ open, book, location, onShowMap, onClose, on
             <ScanBarcode size={20} />
           </div>
           <div className="min-w-0 flex-1">
-            <h2 className="text-lg font-bold text-white leading-tight">Naskenuj kód knihy</h2>
+            <h2 className="text-lg font-bold text-slate-50 leading-tight">Naskenuj kód knihy</h2>
             <p className="text-xs text-slate-400 line-clamp-2">{book?.title}</p>
           </div>
-          <button aria-label="Zavřít" onClick={onClose} className="p-2 text-slate-400 hover:text-white rounded-full hover:bg-slate-800">
+          <button aria-label="Zavřít" onClick={onClose} className="p-2 text-slate-400 hover:text-slate-50 rounded-full hover:bg-slate-800">
             <X size={18} />
           </button>
         </div>
@@ -220,7 +220,7 @@ export function ScanBookCodeModal({ open, book, location, onShowMap, onClose, on
           </div>
         )}
 
-        <div ref={boxRef} className="relative aspect-[4/3] overflow-hidden rounded-2xl bg-black">
+        <div ref={boxRef} className="theme-keep-dark relative aspect-[4/3] overflow-hidden rounded-2xl bg-black">
           {done ? (
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-emerald-950/80 text-emerald-200 animate-fadeIn">
               <CheckCircle2 size={40} />

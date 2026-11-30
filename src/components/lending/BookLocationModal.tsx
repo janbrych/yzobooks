@@ -38,10 +38,10 @@ export function BookLocationModal({ open, book, library, onClose, onBorrow }: Bo
           <div className="flex items-start gap-3">
             <BookCover src={book.coverUrl} title={book.title} author={book.author} compact className="w-11 aspect-[2/3] rounded-md shrink-0 ring-1 ring-white/5" />
             <div className="min-w-0 flex-1">
-              <h2 className="text-base font-bold text-white leading-tight line-clamp-2">{book.title}</h2>
+              <h2 className="text-base font-bold text-slate-50 leading-tight line-clamp-2">{book.title}</h2>
               <p className="text-xs text-slate-400 truncate">{book.author || 'Neznámý autor'}</p>
             </div>
-            <button aria-label="Zavřít" onClick={onClose} className="p-2 text-slate-400 hover:text-white rounded-full hover:bg-slate-800">
+            <button aria-label="Zavřít" onClick={onClose} className="p-2 text-slate-400 hover:text-slate-50 rounded-full hover:bg-slate-800">
               <X size={18} />
             </button>
           </div>

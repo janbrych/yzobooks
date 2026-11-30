@@ -4,9 +4,9 @@ import { ThemeToggle } from '@/components/ThemeToggle';
 import {
   THEME_INIT_SCRIPT,
   THEME_STORAGE_KEY,
-  nextThemePreference,
   readThemePreference,
   resolveTheme,
+  toggledThemePreference,
   writeThemePreference,
 } from '@/lib/theme';
 
@@ -43,10 +43,16 @@ describe('theme preference', () => {
     expect(resolveTheme('light', true)).toBe('light');
   });
 
-  it('cycles system → light → dark → system', () => {
-    expect(nextThemePreference('system')).toBe('light');
-    expect(nextThemePreference('light')).toBe('dark');
-    expect(nextThemePreference('dark')).toBe('system');
+  it('always flips light ↔ dark, and follows the device again on its theme', () => {
+    // Device dark: system shows dark → light; back to dark = the device's.
+    expect(toggledThemePreference('system', true)).toBe('light');
+    expect(toggledThemePreference('light', true)).toBe('system');
+    // Device light.
+    expect(toggledThemePreference('system', false)).toBe('dark');
+    expect(toggledThemePreference('dark', false)).toBe('system');
+    // A choice against the device flips to the device's theme.
+    expect(toggledThemePreference('dark', true)).toBe('light');
+    expect(toggledThemePreference('light', false)).toBe('dark');
   });
 
   it('persists explicit choices and forgets system', () => {
@@ -80,26 +86,30 @@ describe('theme preference', () => {
 });
 
 describe('ThemeToggle', () => {
-  it('cycles the theme and follows the OS while on system', () => {
+  it('changes the theme on every tap and follows the device while on its theme', () => {
     const os = mockSystemDark(true);
     render(<ThemeToggle />);
     const button = screen.getByRole('button');
-    expect(document.documentElement.dataset.theme).toBe('dark');
+    const theme = () => document.documentElement.dataset.theme;
+    expect(theme()).toBe('dark');
+    expect(button.getAttribute('aria-label')).toBe('Vzhled: tmavý (podle zařízení). Přepnout na světlý');
 
-    act(() => os.set(false));
-    expect(document.documentElement.dataset.theme).toBe('light');
-
-    fireEvent.click(button); // → light
+    fireEvent.click(button);
+    expect(theme()).toBe('light');
     expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe('light');
-    expect(document.documentElement.dataset.theme).toBe('light');
 
-    fireEvent.click(button); // → dark
-    expect(document.documentElement.dataset.theme).toBe('dark');
-    act(() => os.set(false));
-    expect(document.documentElement.dataset.theme).toBe('dark');
-
-    fireEvent.click(button); // → system
+    fireEvent.click(button); // back to the device's dark: follow the device
+    expect(theme()).toBe('dark');
     expect(localStorage.getItem(THEME_STORAGE_KEY)).toBeNull();
-    expect(document.documentElement.dataset.theme).toBe('light');
+    act(() => os.set(false));
+    expect(theme()).toBe('light');
+    expect(button.getAttribute('aria-label')).toBe('Vzhled: světlý (podle zařízení). Přepnout na tmavý');
+
+    fireEvent.click(button); // an explicit dark stays when the device changes
+    expect(theme()).toBe('dark');
+    act(() => os.set(true));
+    act(() => os.set(false));
+    expect(theme()).toBe('dark');
+    expect(button.getAttribute('aria-label')).toBe('Vzhled: tmavý. Přepnout na světlý');
   });
 });

@@ -236,7 +236,7 @@ function LibraryCard({ library, index, onSelect }: { library: LibrarySummary; in
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2 flex-wrap">
-            <h4 className="font-semibold text-sm text-white leading-snug group-hover:text-indigo-200 transition-colors">{library.name}</h4>
+            <h4 className="font-semibold text-sm text-slate-50 leading-snug group-hover:text-indigo-200 transition-colors">{library.name}</h4>
             <StatusBadge library={library} />
           </div>
           {(library.city || library.address) && (

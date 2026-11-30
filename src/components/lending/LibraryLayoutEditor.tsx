@@ -107,7 +107,7 @@ export function LibraryLayoutEditor({ library, onSave }: LibraryLayoutEditorProp
       <SectionCard className="p-4 flex flex-col gap-3">
         <div className="flex items-center gap-2">
           <LibraryBig size={18} className="text-amber-300" />
-          <h3 className="flex-1 text-sm font-semibold text-white">Regály a police</h3>
+          <h3 className="flex-1 text-sm font-semibold text-slate-50">Regály a police</h3>
           <span className="inline-flex items-center gap-1 text-[11px] text-slate-500" aria-live="polite">
             {status === 'saved' ? (
               <>
@@ -155,7 +155,7 @@ export function LibraryLayoutEditor({ library, onSave }: LibraryLayoutEditorProp
                   ))}
                   <button
                     onClick={() => updateBookcases((cases) => addShelf(cases, c.id, ''))}
-                    className="inline-flex items-center gap-1 rounded-xl border border-dashed border-slate-700 px-2.5 py-1.5 text-[11px] font-medium text-slate-300 hover:border-slate-500 hover:text-white"
+                    className="inline-flex items-center gap-1 rounded-xl border border-dashed border-slate-700 px-2.5 py-1.5 text-[11px] font-medium text-slate-300 hover:border-slate-500 hover:text-slate-50"
                   >
                     <Plus size={12} /> Police
                   </button>

@@ -188,7 +188,7 @@ export function LibraryDetailView({ lending, libraryId, shelfBooks, onBack, onLo
 
   return (
     <div className="flex flex-col gap-4 animate-rise">
-      <button onClick={onBack} className="self-start inline-flex items-center gap-1.5 text-xs font-medium text-slate-400 hover:text-white">
+      <button onClick={onBack} className="self-start inline-flex items-center gap-1.5 text-xs font-medium text-slate-400 hover:text-slate-50">
         <ArrowLeft size={14} /> Všechny knihovny
       </button>
 
@@ -200,7 +200,7 @@ export function LibraryDetailView({ lending, libraryId, shelfBooks, onBack, onLo
             <Landmark size={22} />
           </div>
           <div className="min-w-0 flex-1">
-            <h2 className="text-lg font-bold text-white leading-tight">{library.name}</h2>
+            <h2 className="text-lg font-bold text-slate-50 leading-tight">{library.name}</h2>
             <p className="text-xs text-slate-400 mt-0.5">
               Knihovník: <span className="text-slate-300">{library.isOwner ? 'ty' : library.ownerName}</span>
               {library.isDemo && <span className="ml-2 px-1.5 py-0.5 rounded-md bg-slate-800 text-[10px] text-slate-400">ukázka</span>}
@@ -605,7 +605,7 @@ function MembershipPanel({
               : 'Jakmile ji potvrdí, můžeš si půjčovat.'}
           </p>
         </div>
-        <button onClick={onLeave} disabled={busy === 'leave'} className="shrink-0 text-[11px] text-slate-400 hover:text-white disabled:opacity-60">
+        <button onClick={onLeave} disabled={busy === 'leave'} className="shrink-0 text-[11px] text-slate-400 hover:text-slate-50 disabled:opacity-60">
           Zrušit
         </button>
       </div>
@@ -692,7 +692,7 @@ function CatalogRow({
               aria-label="Ubrat výtisk"
               disabled={book.copies <= Math.max(1, onLoan) || busy === `copies:${book.id}`}
               onClick={() => onSetCopies(book.copies - 1)}
-              className="p-1.5 text-slate-400 hover:text-white disabled:opacity-30"
+              className="p-1.5 text-slate-400 hover:text-slate-50 disabled:opacity-30"
             >
               <Minus size={13} />
             </button>
@@ -701,7 +701,7 @@ function CatalogRow({
               aria-label="Přidat výtisk"
               disabled={busy === `copies:${book.id}`}
               onClick={() => onSetCopies(book.copies + 1)}
-              className="p-1.5 text-slate-400 hover:text-white disabled:opacity-30"
+              className="p-1.5 text-slate-400 hover:text-slate-50 disabled:opacity-30"
             >
               <Plus size={13} />
             </button>

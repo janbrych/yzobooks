@@ -1,44 +1,50 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { Monitor, Moon, Sun } from 'lucide-react';
+import { Moon, Sun } from 'lucide-react';
 import {
   applyTheme,
-  nextThemePreference,
   readThemePreference,
+  resolveTheme,
   subscribeToSystemTheme,
+  systemPrefersDark,
+  toggledThemePreference,
   writeThemePreference,
   type ThemePreference,
 } from '@/lib/theme';
 
-const LABELS: Record<ThemePreference, string> = {
-  system: 'Vzhled: podle systému',
-  light: 'Vzhled: světlý',
-  dark: 'Vzhled: tmavý',
-};
+const NAMES = { light: 'světlý', dark: 'tmavý' } as const;
 
-const ICONS = { system: Monitor, light: Sun, dark: Moon } as const;
-
-/** One small header button that cycles system → light → dark. */
+/**
+ * One small header button: the sun or moon shows the theme on screen, a tap
+ * switches to the other one. Until the user picks, and whenever they come
+ * back to the device's theme, it follows the device.
+ */
 export function ThemeToggle({ className = '' }: { className?: string }) {
   // null until mounted: the server can't know the stored choice.
   const [pref, setPref] = useState<ThemePreference | null>(null);
+  const [systemDark, setSystemDark] = useState(true);
 
   useEffect(() => {
     // Sync with the value the inline head script already applied.
     setPref(readThemePreference());
+    setSystemDark(systemPrefersDark());
   }, []);
 
   useEffect(() => {
     if (pref === null) return;
     applyTheme(pref);
-    if (pref !== 'system') return;
-    return subscribeToSystemTheme(() => applyTheme('system'));
+    return subscribeToSystemTheme(() => {
+      setSystemDark(systemPrefersDark());
+      if (pref === 'system') applyTheme('system');
+    });
   }, [pref]);
 
   const current = pref ?? 'system';
-  const next = nextThemePreference(current);
-  const Icon = ICONS[current];
+  const shown = resolveTheme(current, systemDark);
+  const next = toggledThemePreference(current, systemDark);
+  const Icon = shown === 'dark' ? Moon : Sun;
+  const label = `Vzhled: ${NAMES[shown]}${current === 'system' ? ' (podle zařízení)' : ''}. Přepnout na ${NAMES[resolveTheme(next, systemDark)]}`;
 
   return (
     <button
@@ -47,8 +53,8 @@ export function ThemeToggle({ className = '' }: { className?: string }) {
         writeThemePreference(next);
         setPref(next);
       }}
-      title={`${LABELS[current]} — přepnout`}
-      aria-label={`${LABELS[current]}. Přepnout na: ${LABELS[next].replace('Vzhled: ', '')}`}
+      title={label}
+      aria-label={label}
       className={className}
     >
       {/* Hidden until the stored choice is read, so the icon doesn't jump. */}
