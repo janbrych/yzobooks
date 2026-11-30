@@ -11,7 +11,8 @@ export const stats = { hits: 0, misses: 0 };
 
 let active = 0;
 const queue = [];
-const MAX_PARALLEL = 8;
+// Be gentle with the public catalogs: a few requests at a time per process.
+const MAX_PARALLEL = Number(process.env.BENCH_PARALLEL || 8);
 async function limited(fn) {
   if (active >= MAX_PARALLEL) await new Promise((r) => queue.push(r));
   active++;
@@ -35,6 +36,8 @@ export function installFetchCache() {
         try {
           res = await realFetch(url, { ...init, signal: AbortSignal.timeout(20000) });
           if (res.status !== 429 && res.status < 500) break;
+          // Google's keyless daily quota doesn't come back within seconds.
+          if (res.status === 429 && url.includes('googleapis.com')) break;
         } catch (e) { res = null; }
         await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
       }

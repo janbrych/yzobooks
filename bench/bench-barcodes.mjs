@@ -49,13 +49,16 @@ for (const [name, v] of Object.entries(VARIANTS)) {
 writeFileSync(path.join(here, 'data', `wrong-reads${SUFFIX}.json`), JSON.stringify(wrongReads, null, 1));
 if (!process.argv.includes('--no-lookup')) {
   const { resolveBookFromBarcode } = await import('../src/lib/scanner.ts');
+  const { sameBook } = await import('./same-book.mjs');
   const fold = (t) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-  let found = 0, titleOk = 0, authorOk = 0, cover = 0;
+  let found = 0, titleOk = 0, authorOk = 0, cover = 0, sameBookOk = 0;
   const misses = [];
   for (const b of books) {
     const r = await resolveBookFromBarcode(b.isbn);
     if (!r?.confident) { misses.push({ isbn: b.isbn, want: b.title, got: null }); continue; }
     found++;
+    // Without the ISBN shortcut: the record's title/author must match.
+    if (sameBook({ ...r.result, isbn: '' }, b)) sameBookOk++;
     const t = fold(r.result.title);
     if (t.includes(fold(b.mainTitle)) || fold(b.mainTitle).includes(t)) titleOk++;
     else misses.push({ isbn: b.isbn, want: b.title, got: r.result.title });
@@ -63,7 +66,7 @@ if (!process.argv.includes('--no-lookup')) {
     if (fold(r.result.author).includes(surname)) authorOk++;
     if (r.result.coverUrl) cover++;
   }
-  results.lookup = { found, titleOk, authorOk, withCoverUrl: cover, total: books.length };
+  results.lookup = { found, sameBook: sameBookOk, titleOk, authorOk, withCoverUrl: cover, total: books.length };
   console.log('lookup', results.lookup);
   writeFileSync(path.join(here, 'data', `lookup-misses${SUFFIX}.json`), JSON.stringify(misses, null, 1));
 }

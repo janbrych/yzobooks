@@ -3,6 +3,7 @@
 // Usage: node bench/collect.mjs  → bench/data/dataset.json + data/covers/*.jpg
 //        DATASET=dataset2 TARGET=700 node bench/collect.mjs  → a second set of
 //        new books (other authors, nothing from dataset.json) in data/dataset2.json
+//        DATASET=dataset3 TARGET=1000 node bench/collect.mjs → Czech editions only
 import { installFetchCache } from './cache.mjs';
 import sharp from 'sharp';
 import { writeFileSync, existsSync, readFileSync } from 'node:fs';
@@ -51,8 +52,39 @@ const AUTHORS_2 = [
   'Hawkinsová, Paula', 'Flynnová, Gillian', 'Mooreová, Liane', 'Picoultová, Jodi', 'Kingová, Laurie R.', 'Carrisi, Donato',
   'Dicker, Joël', 'Musso, Guillaume', 'Levy, Marc', 'Gavalda, Anna', 'Schmitt, Éric-Emmanuel', 'Ruiz Zafón, Carlos',
 ];
-const AUTHORS = process.env.DATASET && process.env.DATASET !== 'dataset' ? AUTHORS_2 : AUTHORS_1;
+// Third set: Czech editions only (what the app's readers scan most), Czech
+// authors, school reading, children's books and popular translations.
+const AUTHORS_3 = [
+  'Tučková, Kateřina', 'Soukupová, Petra', 'Bellová, Bianca', 'Hájíček, Jiří', 'Šabach, Petr', 'Hakl, Emil', 'Balabán, Jan',
+  'Denemarková, Radka', 'Hůlová, Petra', 'Katalpa, Jakuba', 'Boučková, Tereza', 'Klíma, Ivan', 'Kratochvil, Jiří',
+  'Pawlowská, Halina', 'Obermannová, Irena', 'Nesvadbová, Barbara', 'Klevisová, Michaela', 'Vaňková, Ludmila',
+  'Formánek, Josef', 'Stančík, Petr', 'Epstein, Marek', 'Třeštíková, Radka', 'Šulc, Jiří', 'Neff, Ondřej', 'Nesvadba, Josef',
+  'Souček, Ludvík', 'Werich, Jan', 'Petiška, Eduard', 'Lada, Josef', 'Čapek, Josef', 'Říha, Bohumil', 'Šrut, Pavel',
+  'Doskočilová, Hana', 'Miler, Zdeněk', 'Ježková, Alena', 'Hodrová, Daniela', 'Brabcová, Zuzana', 'Pekárková, Iva',
+  'Havel, Václav', 'Kainar, Josef', 'Holub, Miroslav', 'Wernisch, Ivan', 'Kolář, Jiří', 'Jirotka, Zdeněk', 'Poláček, Karel',
+  'Dyk, Viktor', 'Langer, František', 'Majerová, Marie', 'Glazarová, Jarmila', 'Durych, Jaroslav', 'Weiner, Richard',
+  'Dousková, Irena', 'Rudiš, Jaroslav', 'Novák, Jan', 'Kahuda, Jan', 'Ajvaz, Michal', 'Zábrana, Jan', 'Vodňanský, Jan',
+  'Hrubín, František', 'Žáček, Jiří', 'Šrámková, Iva', 'Březinová, Ivona', 'Fischerová, Daniela', 'Stehlíková, Olga',
+  'Walliams, David', 'Dahl, Roald', 'Green, John', 'Roth, Veronica', 'Dashner, James', 'Lindgrenová, Astrid', 'Jansson, Tove',
+  'Stilton, Geronimo', 'Pennypacker, Sara', 'Palacio, R. J.', 'Russell, Rachel Renée', 'Russellová, Rachel Renée',
+  'Follett, Ken', 'Brown, Dan', 'Coelho, Paulo', 'Atwoodová, Margaret', 'Ishiguro, Kazuo', 'Mankell, Henning',
+  'Läckbergová, Camilla', 'Larsson, Stieg', 'Grangé, Jean-Christophe', 'Simenon, Georges', 'Chandler, Raymond',
+  'Jonasson, Jonas', 'Coben, Harlan', 'Sparks, Nicholas', 'Robertsová, Nora', 'Quinnová, Julia', 'Gabaldonová, Diana',
+  'Martin, George R. R.', 'Card, Orson Scott', 'Strugackij, Arkadij Natanovič', 'Vonnegut, Kurt', 'Steinbeck, John',
+  'Dostojevskij, Fjodor Michajlovič', 'Austenová, Jane', 'Brontëová, Charlotte', 'Shakespeare, William', 'Woolfová, Virginia',
+  'Nabokov, Vladimir', 'Kesey, Ken', 'Golding, William', 'Lee, Harper', 'Fowles, John', 'Waltari, Mika', 'Lagerlöfová, Selma',
+  'Rowlingová, J. K.', 'Gaiman, Neil', 'Riordan, Rick', 'Collinsová, Suzanne', 'Tolkien, Christopher', 'Kingová, Laurie R.',
+  'Ferrante, Elena', 'Moyesová, Jojo', 'Hoover, Colleen', 'Hooverová, Colleen', 'Owensová, Delia', 'Hannah, Kristin',
+  'Riley, Lucinda', 'Rileyová, Lucinda', 'Morton, Kate', 'Mortonová, Kate', 'Tremayne, S. K.', 'Bussi, Michel',
+  'Peterson, Jordan B.', 'Carnegie, Dale', 'Covey, Stephen R.', 'Kiyosaki, Robert T.', 'Manson, Mark', 'Duhigg, Charles',
+  'Kahneman, Daniel', 'Diamond, Jared', 'Pinker, Steven', 'Tolle, Eckhart', 'Chapman, Gary', 'Frankl, Viktor Emil',
+  'Hrabal, Bohumil', 'Kundera, Milan', 'Čapek, Karel', 'Neruda, Jan', 'Němcová, Božena', 'Erben, Karel Jaromír',
+];
+const AUTHOR_SETS = { dataset: AUTHORS_1, dataset2: AUTHORS_2, dataset3: AUTHORS_3 };
 const DATASET = process.env.DATASET || 'dataset';
+const AUTHORS = AUTHOR_SETS[DATASET] || AUTHORS_2;
+// e.g. LANGUAGE=Czech: only editions in that language.
+const LANGUAGE = process.env.LANGUAGE || (DATASET === 'dataset3' ? 'Czech' : '');
 const TARGET = Number(process.env.TARGET || 1e9);
 const PER_AUTHOR = Number(process.env.PER_AUTHOR || 7);
 
@@ -68,8 +100,10 @@ const fields = ['title', 'authors', 'isbns', 'publicationDates', 'formats', 'lan
 const books = [];
 const seenTitles = new Set();
 const seenIsbns = new Set();
-if (DATASET !== 'dataset' && existsSync(path.join(here, 'data', 'dataset.json'))) {
-  for (const b of JSON.parse(readFileSync(path.join(here, 'data', 'dataset.json'), 'utf8'))) {
+// A later set never repeats a book from the earlier ones.
+for (const other of Object.keys(AUTHOR_SETS)) {
+  if (other === DATASET || !existsSync(path.join(here, 'data', `${other}.json`))) continue;
+  for (const b of JSON.parse(readFileSync(path.join(here, 'data', `${other}.json`), 'utf8'))) {
     seenTitles.add(fold(b.mainTitle));
     seenIsbns.add(b.isbn);
   }
@@ -77,7 +111,8 @@ if (DATASET !== 'dataset' && existsSync(path.join(here, 'data', 'dataset.json'))
 
 for (const author of AUTHORS) {
   if (books.length >= TARGET) break;
-  const url = `https://www.knihovny.cz/api/v1/search?lookfor=${encodeURIComponent(author)}&type=Author&limit=60&sort=year&${fields}`;
+  const languageFilter = LANGUAGE ? `&filter[]=${encodeURIComponent(`language:"${LANGUAGE}"`)}` : '';
+  const url = `https://www.knihovny.cz/api/v1/search?lookfor=${encodeURIComponent(author)}&type=Author&limit=60&sort=year&${fields}${languageFilter}`;
   const data = await (await fetch(url)).json().catch(() => ({}));
   const recs = (data.records || []).filter((r) => (r.formats || []).some((f) => /BOOKS/.test(f)) && (r.isbns || []).length);
   let taken = 0;
@@ -90,6 +125,7 @@ for (const author of AUTHORS) {
     if (!key || key.length < 3 || seenTitles.has(key)) continue;
     const isbn = code(r.isbns[0]);
     if (!/^97[89]\d{10}$/.test(isbn) || seenIsbns.has(isbn)) continue;
+    seenIsbns.add(isbn);
     const year = Number(String(r.publicationDates?.[0] || '').match(/\d{4}/)?.[0] || 0);
     if (year && year < 1995) continue;
     // Cover available?
@@ -100,13 +136,16 @@ for (const author of AUTHORS) {
       const buf = Buffer.from(await res.arrayBuffer());
       const meta = await sharp(buf).metadata().catch(() => null);
       if (!meta || meta.width < 150 || meta.height < 200) continue;
-      await sharp(buf).jpeg({ quality: 92 }).toFile(file);
+      // Truncated downloads ("premature end of JPEG image") are skipped.
+      const saved = await sharp(buf).jpeg({ quality: 92 }).toFile(file).then(() => true, () => false);
+      if (!saved) continue;
     }
     seenTitles.add(key);
     books.push({ isbn, title: String(r.title), mainTitle, author: primary.map(cleanAuthor).join(', '), year, lang: r.languages?.[0] || '' });
     taken++;
   }
   console.log(`${author}: ${taken} (total ${books.length})`);
+  writeFileSync(path.join(here, 'data', `${DATASET}.json`), JSON.stringify(books, null, 1));
 }
 
 writeFileSync(path.join(here, 'data', `${DATASET}.json`), JSON.stringify(books, null, 1));

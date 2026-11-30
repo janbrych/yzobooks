@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useCallback, useMemo, useRef, useDeferredValue } from 'react';
 import Link from 'next/link';
-import { Camera, Plus, Search, LogOut, Maximize, Minimize, BookOpen, Sparkles, X, LibraryBig, MapPin, ScanBarcode } from 'lucide-react';
+import { Camera, Plus, Search, LogOut, Maximize, Minimize, BookOpen, Sparkles, X, LibraryBig, MapPin, ScanBarcode, Landmark, BookMarked } from 'lucide-react';
 import { BookCard, type Book, type BookStatus } from '@/components/BookCard';
 import { CameraModal, BookData, type ScanMode } from '@/components/CameraModal';
 import { BookFormModal, BookFormData, BookFormInitialData } from '@/components/BookFormModal';
@@ -27,6 +27,11 @@ import { assignBookShelf, findShelf, formatLocation, type Bookcase } from '@/lib
 import { completeBook, needsCatalogData } from '@/lib/quickAdd';
 import { getDetector } from '@/lib/fastBarcode';
 import { useLocations } from '@/lib/useLocations';
+import { LoansView } from '@/components/lending/LoansView';
+import { LibrariesView } from '@/components/lending/LibrariesView';
+import { getLendingBackend } from '@/lib/lendingClient';
+import { LOCAL_USER_ID } from '@/lib/lendingLocal';
+import { countdown, countdownLabel, czPlural, type LoanInfo } from '@/lib/lending';
 
 type Filter = 'ALL' | 'READING' | 'UNREAD' | 'READ' | 'NOT_READ';
 
@@ -39,6 +44,14 @@ const FILTERS: { id: Filter; label: string }[] = [
 ];
 
 const UNDO_DELETE_MS = 6000;
+
+type View = 'shelf' | 'loans' | 'libraries';
+
+const VIEWS: { id: View; label: string; icon: typeof BookOpen }[] = [
+  { id: 'shelf', label: 'Moje police', icon: LibraryBig },
+  { id: 'loans', label: 'Výpůjčky', icon: BookMarked },
+  { id: 'libraries', label: 'Knihovny', icon: Landmark },
+];
 
 function matchesFilter(book: LocalBook, filter: Filter): boolean {
   if (filter === 'ALL') return true;
@@ -106,6 +119,18 @@ function EmptyShelfIllustration() {
 
 export default function Home() {
   const [user, setUser] = useState<{ id: string; email: string } | null>(null);
+  // A server answered /api/auth/me, so signing in to shared libraries is
+  // possible (not on the static GitHub Pages build, which has no API).
+  const [serverAvailable, setServerAvailable] = useState(false);
+  const [view, setView] = useState<View>('shelf');
+  const [openLibraryId, setOpenLibraryId] = useState<string | null>(null);
+  // Libraries shared between readers need the server login; without it they
+  // live on this device (the cloud account syncs only the shelf).
+  const serverSignedIn = Boolean(user && user.id !== LOCAL_USER_ID);
+  const lending = useMemo(() => getLendingBackend(serverSignedIn), [serverSignedIn]);
+  const [loans, setLoans] = useState<LoanInfo[]>([]);
+  const [loansLoaded, setLoansLoaded] = useState(false);
+  const remindedFor = useRef<string | null>(null);
   // The whole library; filters and search run client-side so switching them
   // is instant and the counters/progress always describe the full shelf.
   const [books, setBooks] = useState<LocalBook[]>([]);
@@ -140,7 +165,8 @@ export default function Home() {
 
   const checkUser = useCallback(async () => {
     try {
-      const res = await fetch('/api/auth/me').catch(() => null);
+      const res = await fetch('/api/auth/me', { cache: 'no-store' }).catch(() => null);
+      setServerAvailable(Boolean(res && res.ok));
       if (res && res.ok) {
         const data = await res.json();
         if (data.user) {
@@ -148,10 +174,10 @@ export default function Home() {
           return;
         }
       }
-      setUser({ id: 'local-user', email: 'Můj účet (Lokální)' });
+      setUser({ id: LOCAL_USER_ID, email: 'Můj účet (Lokální)' });
     } catch (err) {
       console.error(err);
-      setUser({ id: 'local-user', email: 'Můj účet (Lokální)' });
+      setUser({ id: LOCAL_USER_ID, email: 'Můj účet (Lokální)' });
     } finally {
       setLoading(false);
     }
@@ -202,6 +228,55 @@ export default function Home() {
       fetchBooks();
     }
   }, [user, fetchBooks]);
+
+  const refreshLoans = useCallback(async () => {
+    try {
+      setLoans(await lending.myLoans());
+    } catch (err) {
+      console.warn('Loans unavailable:', err);
+      setLoans([]);
+    } finally {
+      setLoansLoaded(true);
+    }
+  }, [lending]);
+
+  useEffect(() => {
+    if (!user) return;
+    setLoansLoaded(false);
+    refreshLoans();
+  }, [user, refreshLoans]);
+
+  // Signing in or out swaps on-device libraries for shared ones (or back);
+  // a library opened in one can't be opened in the other.
+  useEffect(() => setOpenLibraryId(null), [lending]);
+
+  // Once per account and visit: point out books that are overdue or due soon.
+  useEffect(() => {
+    if (!loansLoaded || remindedFor.current === lending.mode + (user?.id ?? '')) return;
+    remindedFor.current = lending.mode + (user?.id ?? '');
+    const now = new Date();
+    const active = loans.filter((l) => !l.returnedAt).map((l) => ({ loan: l, c: countdown(l.borrowedAt, l.dueAt, now) }));
+    const overdue = active.filter((x) => x.c.overdue);
+    const urgent = active.filter((x) => x.c.tone === 'urgent');
+    const show = { label: 'Zobrazit', onClick: () => setView('loans') };
+    if (overdue.length) {
+      toast(
+        overdue.length === 1
+          ? `„${overdue[0].loan.title}“ je ${countdownLabel(overdue[0].c)}. Vrať ji co nejdřív.`
+          : `${overdue.length} ${czPlural(overdue.length, 'kniha je', 'knihy jsou', 'knih je')} po lhůtě. Vrať je co nejdřív.`,
+        { tone: 'error', action: show, duration: 9000 }
+      );
+    } else if (urgent.length) {
+      toast(`Vrátit „${urgent[0].loan.title}“ ${countdownLabel(urgent[0].c)}`, { tone: 'warning', action: show, duration: 9000 });
+    }
+  }, [loans, loansLoaded, lending, user]);
+
+  const activeLoans = useMemo(() => loans.filter((l) => !l.returnedAt), [loans]);
+  const loanAlert = useMemo(() => {
+    const now = new Date();
+    const tones = activeLoans.map((l) => countdown(l.borrowedAt, l.dueAt, now).tone);
+    return tones.includes('overdue') ? 'overdue' : tones.includes('urgent') ? 'urgent' : null;
+  }, [activeLoans]);
 
   // Have the barcode reader ready before the scanner is opened.
   useEffect(() => {
@@ -258,9 +333,11 @@ export default function Home() {
       return;
     }
     await fetch('/api/auth/logout', { method: 'POST' }).catch(() => null);
-    setUser(null);
-    setBooks([]);
-    setIsAuthOpen(true);
+    // Back to the on-device library this browser had before signing in.
+    setView('shelf');
+    setOpenLibraryId(null);
+    await checkUser();
+    toast('Odhlášeno', { tone: 'info' });
   };
 
   const toggleFullscreen = () => {
@@ -455,7 +532,8 @@ export default function Home() {
       <div aria-hidden className="pointer-events-none fixed inset-x-0 top-0 h-72 bg-[radial-gradient(60%_100%_at_50%_0%,rgb(99_102_241/0.18),transparent)]" />
 
       {/* Header */}
-      <header className="sticky top-0 z-40 bg-slate-950/75 backdrop-blur-xl border-b border-slate-800/80 px-4 py-3.5 flex items-center justify-between">
+      <header className="sticky top-0 z-40 bg-slate-950/75 backdrop-blur-xl border-b border-slate-800/80">
+        <div className="px-4 py-3.5 flex items-center justify-between">
         <div className="flex items-center gap-2.5">
           <div className="p-2 bg-gradient-to-br from-indigo-500/30 to-fuchsia-500/20 border border-indigo-500/30 rounded-xl text-indigo-300">
             <BookOpen size={20} />
@@ -510,10 +588,76 @@ export default function Home() {
             </button>
           )}
         </div>
+        </div>
+
+        {/* Sections: own shelf, borrowed books with their countdowns, libraries */}
+        {user && (
+          <nav aria-label="Sekce" className="max-w-5xl mx-auto px-4 sm:px-6 pb-2.5">
+            <div role="tablist" className="grid grid-cols-3 gap-1 p-1 rounded-2xl bg-slate-900/80 border border-slate-800">
+              {VIEWS.map(({ id, label, icon: Icon }) => {
+                const active = view === id;
+                const badge = id === 'loans' && activeLoans.length > 0 ? activeLoans.length : null;
+                return (
+                  <button
+                    key={id}
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => {
+                      setView(id);
+                      if (id === 'libraries') setOpenLibraryId(null);
+                    }}
+                    className={`relative flex items-center justify-center gap-1.5 py-2 rounded-xl text-xs font-medium transition-all duration-200 active:scale-95 ${
+                      active ? 'bg-indigo-600 text-white shadow-md shadow-indigo-500/25' : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <Icon size={15} className="shrink-0" />
+                    <span className="truncate">{label}</span>
+                    {badge && (
+                      <span
+                        className={`tabular-nums text-[10px] min-w-4 px-1 rounded-full ${
+                          loanAlert === 'overdue'
+                            ? 'bg-red-500 text-white'
+                            : loanAlert === 'urgent'
+                              ? 'bg-orange-500 text-white'
+                              : active
+                                ? 'bg-white/20'
+                                : 'bg-slate-800 text-slate-400'
+                        }`}
+                      >
+                        {badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </nav>
+        )}
       </header>
 
       {/* Main Content */}
       <main className="relative flex-1 max-w-5xl w-full mx-auto p-4 sm:p-6 flex flex-col gap-5">
+        {user && view === 'loans' ? (
+          <LoansView
+            lending={lending}
+            loans={loans}
+            loaded={loansLoaded}
+            onChanged={refreshLoans}
+            onFindLibraries={() => setView('libraries')}
+          />
+        ) : user && view === 'libraries' ? (
+          <LibrariesView
+            key={lending.mode}
+            lending={lending}
+            serverAvailable={serverAvailable}
+            shelfBooks={shelf}
+            onLogin={() => setIsAuthOpen(true)}
+            onLoansChanged={refreshLoans}
+            openLibraryId={openLibraryId}
+            onOpenLibrary={setOpenLibraryId}
+          />
+        ) : (
+          <>
         {/* Side by side only when the five counted filter chips leave the search box room */}
         <div className="flex flex-col lg:flex-row gap-3 items-stretch lg:items-center justify-between">
           <div className="relative flex-1 lg:min-w-64">
@@ -677,10 +821,12 @@ export default function Home() {
             ))}
           </div>
         )}
+          </>
+        )}
       </main>
 
-      {/* Floating Bottom Action bar */}
-      {user && (
+      {/* Floating Bottom Action bar (adding books belongs to the shelf) */}
+      {user && view === 'shelf' && (
         <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-40 flex items-center gap-3 bg-slate-900/85 border border-slate-700/80 p-2 rounded-full shadow-2xl shadow-black/50 backdrop-blur-xl animate-rise">
           <button
             onClick={() => {

@@ -8,13 +8,16 @@ datasource db {
 }
 
 model User {
-  id        String   @id @default(uuid())
-  email     String   @unique
-  name      String?
-  password  String
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-  books     Book[]
+  id             String       @id @default(uuid())
+  email          String       @unique
+  name           String?
+  password       String
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  books          Book[]
+  ownedLibraries Library[]    @relation("LibraryOwner")
+  memberships    Membership[]
+  loans          Loan[]
 }
 
 model Book {
@@ -37,4 +40,69 @@ model Book {
   user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
+}
+
+// A lending library someone founded (e.g. a school library run by its librarian).
+model Library {
+  id               String        @id @default(uuid())
+  name             String
+  city             String?
+  address          String?
+  description      String?
+  loanDays         Int           @default(30) // how long a loan lasts
+  maxRenewals      Int           @default(1) // how many times a member may extend a loan
+  maxLoans         Int           @default(5) // books one member may hold at once
+  membershipFee    Int           @default(0) // CZK per membership period, 0 = free
+  membershipMonths Int           @default(12) // how long a paid membership lasts
+  requiresApproval Boolean       @default(true) // librarian confirms each new member (and that the fee was paid)
+  ownerId          String
+  owner            User          @relation("LibraryOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  books            LibraryBook[]
+  memberships      Membership[]
+  loans            Loan[]
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+}
+
+// One title in a library's catalogue, with the number of physical copies.
+model LibraryBook {
+  id        String   @id @default(uuid())
+  libraryId String
+  library   Library  @relation(fields: [libraryId], references: [id], onDelete: Cascade)
+  title     String
+  author    String?
+  isbn      String?
+  coverUrl  String?
+  copies    Int      @default(1)
+  loans     Loan[]
+  createdAt DateTime @default(now())
+}
+
+// A reader's membership. PENDING until the librarian confirms it (and the fee
+// was paid); ACTIVE until validUntil.
+model Membership {
+  id         String    @id @default(uuid())
+  libraryId  String
+  library    Library   @relation(fields: [libraryId], references: [id], onDelete: Cascade)
+  userId     String
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  status     String    @default("PENDING") // PENDING, ACTIVE
+  validUntil DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@unique([libraryId, userId])
+}
+
+model Loan {
+  id            String      @id @default(uuid())
+  libraryId     String
+  library       Library     @relation(fields: [libraryId], references: [id], onDelete: Cascade)
+  libraryBookId String
+  libraryBook   LibraryBook @relation(fields: [libraryBookId], references: [id], onDelete: Cascade)
+  userId        String
+  user          User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  borrowedAt    DateTime    @default(now())
+  dueAt         DateTime
+  renewals      Int         @default(0)
+  returnedAt    DateTime?
 }

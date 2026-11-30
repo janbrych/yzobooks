@@ -2,7 +2,15 @@
 
 import React, { useRef, useState, useEffect, useCallback } from 'react';
 import { Camera, RefreshCw, X, Check, Sparkles, ScanBarcode, BookImage, Flashlight, Layers, Lightbulb } from 'lucide-react';
-import { processImageOrQuery, resolveBookFromBarcode, BookSearchResult, type BarcodeResolution } from '@/lib/scanner';
+import {
+  recognizeImage,
+  resolveBookFromBarcode,
+  resolveBookFromPasses,
+  BookSearchResult,
+  type BarcodeResolution,
+  type OcrPass,
+  type TextResolution,
+} from '@/lib/scanner';
 import { ocrPasses } from '@/lib/imagePreprocessing';
 import { toast } from '@/lib/toast';
 import { decodeGray, decodePhoto, rgbaToGray, type GrayImage } from '@/lib/barcodeDecode';
@@ -14,6 +22,9 @@ import { createQuickAdder, type QuickAdder, type QuickAddItem, type QuickAddStat
 import { BookCover } from '@/components/BookImages';
 import { ShelfSelect } from '@/components/ShelfSelect';
 import { measurePhoto, photoIssues, PHOTO_ISSUE_TEXT, type PhotoIssue } from '@/lib/photoQuality';
+
+// A catalog hit this good is offered in the form even when not confident.
+const LIKELY_SCORE = 20;
 
 export type ScanMode = 'barcode' | 'cover';
 
@@ -629,7 +640,7 @@ export function CameraModal({ isOpen, onClose, onRecognized, initialMode = 'cove
               return;
             }
             // No barcode found — reuse the same drawn canvas for the OCR
-            // passes (small, inverted, unprocessed, full size).
+            // passes (negative, adaptive threshold, color channels).
             ocrImages = ocrPasses(canvas);
           }
         } catch {
@@ -660,27 +671,40 @@ export function CameraModal({ isOpen, onClose, onRecognized, initialMode = 'cove
 
       // Fallback to client-side recognition (for GitHub Pages / static export,
       // server offline, or when the server call above found no confident match).
-      // Each pass reads covers the others miss; stop at the first confident
-      // match and otherwise keep the first pass's guess for the form.
-      let clientResult: Awaited<ReturnType<typeof processImageOrQuery>> | null = null;
-      for (const image of ocrImages) {
-        const attempt = await processImageOrQuery({ image });
-        if (!clientResult || attempt.confident) clientResult = attempt;
-        if (attempt.confident) break;
+      // Each pass reads words the others miss: after every pass, look the book
+      // up from everything read so far, and stop at the first confident match.
+      // The next pass is OCR'd while the catalog is searched for the last one.
+      const read: OcrPass[] = [];
+      let clientResult: TextResolution | null = null;
+      let nextPass = recognizeImage(ocrImages[0]);
+      for (let i = 0; i < ocrImages.length; i++) {
+        read.push(await nextPass);
+        if (i + 1 < ocrImages.length) nextPass = recognizeImage(ocrImages[i + 1]);
+        clientResult = await resolveBookFromPasses(read, capturedImage, { lastPass: i === ocrImages.length - 1 });
+        if (clientResult.confident) break;
       }
       if (clientResult && clientResult.result) {
+        // Not sure, but the catalog had a plausible book: a better starting
+        // point for the form than the raw OCR text (the warning below stays).
+        const likely = !clientResult.confident && clientResult.candidate && (clientResult.score ?? 0) >= LIKELY_SCORE;
+        const shown = likely && clientResult.candidate ? clientResult.candidate : clientResult.result;
         // Without a catalog cover the recognizer falls back to the image it
         // read — a small grayscale OCR pass; show the real photo instead.
-        const coverUrl = clientResult.result.coverUrl;
+        const coverUrl = shown.coverUrl;
         onRecognized({
-          ...clientResult.result,
+          ...shown,
           coverUrl: !coverUrl || ocrImages.includes(coverUrl) ? capturedImage : coverUrl,
         });
         handleClose();
         if (!clientResult.confident) {
           // Still no confident match anywhere — let the user know the form
-          // was pre-filled from raw OCR text and needs a manual check.
-          toast('Knihu se nepodařilo jednoznačně rozpoznat. Zkontroluj údaje, nebo naskenuj čárový kód.', { tone: 'warning', duration: 5000 });
+          // needs a manual check: a likely book, or what OCR read.
+          toast(
+            likely
+              ? 'Knihu jsme nejspíš poznali, ale jistí si nejsme. Zkontroluj údaje.'
+              : 'Knihu se nepodařilo jednoznačně rozpoznat. Zkontroluj údaje, nebo naskenuj čárový kód.',
+            { tone: 'warning', duration: 5000 }
+          );
         }
       } else {
         toast('Z fotky se nepodařilo knihu rozpoznat. Zkus naskenovat čárový kód.', { tone: 'warning' });
