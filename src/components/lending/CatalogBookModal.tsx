@@ -78,10 +78,10 @@ export function CatalogBookModal({ open, onClose, onAdd, shelfBooks, bookcases =
             <BookPlus size={20} />
           </div>
           <div className="flex-1">
-            <h2 className="text-lg font-bold text-white leading-tight">Přidat do katalogu</h2>
+            <h2 className="text-lg font-bold text-slate-50 leading-tight">Přidat do katalogu</h2>
             <p className="text-xs text-slate-400">Stejný titul jen přidá další výtisk.</p>
           </div>
-          <button aria-label="Zavřít" onClick={onClose} className="p-2 text-slate-400 hover:text-white rounded-full hover:bg-slate-800">
+          <button aria-label="Zavřít" onClick={onClose} className="p-2 text-slate-400 hover:text-slate-50 rounded-full hover:bg-slate-800">
             <X size={18} />
           </button>
         </div>
@@ -204,7 +204,7 @@ export function CatalogBookModal({ open, onClose, onAdd, shelfBooks, bookcases =
                   type="button"
                   aria-label="Méně výtisků"
                   onClick={() => setForm((f) => ({ ...f, copies: Math.max(1, f.copies - 1) }))}
-                  className="p-2 text-slate-400 hover:text-white"
+                  className="p-2 text-slate-400 hover:text-slate-50"
                 >
                   <Minus size={14} />
                 </button>
@@ -213,7 +213,7 @@ export function CatalogBookModal({ open, onClose, onAdd, shelfBooks, bookcases =
                   type="button"
                   aria-label="Více výtisků"
                   onClick={() => setForm((f) => ({ ...f, copies: Math.min(999, f.copies + 1) }))}
-                  className="p-2 text-slate-400 hover:text-white"
+                  className="p-2 text-slate-400 hover:text-slate-50"
                 >
                   <Plus size={14} />
                 </button>

@@ -133,7 +133,7 @@ export function ProfileView({ lending, serverSignedIn, profiles, onProfilesChang
         <div className="flex items-center gap-4">
           <Avatar name={name || '?'} color={color} size="lg" />
           <div className="min-w-0 flex-1">
-            <h2 className="text-lg font-bold text-white leading-tight truncate">{name || 'Načítám…'}</h2>
+            <h2 className="text-lg font-bold text-slate-50 leading-tight truncate">{name || 'Načítám…'}</h2>
             <p className="text-xs text-slate-400 truncate">
               {className ? `${className} · ` : ''}
               {serverSignedIn ? account?.email ?? '' : 'Profil v tomto zařízení'}
@@ -164,7 +164,7 @@ export function ProfileView({ lending, serverSignedIn, profiles, onProfilesChang
                     }}
                     aria-pressed={active}
                     className={`inline-flex items-center gap-2 rounded-2xl border pl-1 pr-3 py-1 text-xs transition-colors ${
-                      active ? 'border-indigo-500/60 bg-indigo-500/15 text-white' : 'border-slate-800 bg-slate-950/50 text-slate-300 hover:border-slate-600'
+                      active ? 'border-indigo-500/60 bg-indigo-500/15 text-slate-50' : 'border-slate-800 bg-slate-950/50 text-slate-300 hover:border-slate-600'
                     }`}
                   >
                     <Avatar name={p.name} color={p.color} size="sm" />
@@ -175,7 +175,7 @@ export function ProfileView({ lending, serverSignedIn, profiles, onProfilesChang
               {profiles.profiles.length < MAX_PROFILES && (
                 <button
                   onClick={() => openForm('new')}
-                  className="inline-flex items-center gap-1.5 rounded-2xl border border-dashed border-slate-700 px-3 py-2 text-xs font-medium text-slate-300 hover:border-slate-500 hover:text-white"
+                  className="inline-flex items-center gap-1.5 rounded-2xl border border-dashed border-slate-700 px-3 py-2 text-xs font-medium text-slate-300 hover:border-slate-500 hover:text-slate-50"
                 >
                   <Plus size={13} /> Nový profil
                 </button>
@@ -190,7 +190,7 @@ export function ProfileView({ lending, serverSignedIn, profiles, onProfilesChang
       <SectionCard className="p-4 flex flex-col gap-3">
         <div className="flex items-center gap-2">
           <Wallet size={17} className="text-emerald-300" />
-          <h3 className="text-sm font-semibold text-white">Platby</h3>
+          <h3 className="text-sm font-semibold text-slate-50">Platby</h3>
         </div>
         {libraries === null ? (
           <div className="h-12 rounded-xl skeleton animate-shimmer" />
@@ -231,7 +231,7 @@ export function ProfileView({ lending, serverSignedIn, profiles, onProfilesChang
       <SectionCard className="p-4 flex flex-col gap-3">
         <div className="flex items-center gap-2">
           <Landmark size={17} className="text-indigo-300" />
-          <h3 className="flex-1 text-sm font-semibold text-white">Moje knihovny</h3>
+          <h3 className="flex-1 text-sm font-semibold text-slate-50">Moje knihovny</h3>
           <button onClick={onFindLibraries} className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-300 hover:text-indigo-200">
             <Search size={12} /> Najít další
           </button>
@@ -320,7 +320,7 @@ function MyLibraryRow({
     <li className="rounded-2xl border border-slate-800 bg-slate-950/50 p-3 flex flex-col gap-2">
       <button onClick={onOpen} className="flex items-center gap-2 text-left group">
         <span className="min-w-0 flex-1">
-          <span className="block text-sm font-semibold text-slate-100 truncate group-hover:text-white">{lib.name}</span>
+          <span className="block text-sm font-semibold text-slate-100 truncate group-hover:text-slate-50">{lib.name}</span>
           <span className="block text-[11px] text-slate-500 truncate">
             {lib.isOwner ? 'Knihovník' : 'Člen'} · {formatFee(lib)} · půjčuje na {lib.loanDays} {daysWord(lib.loanDays)}
             {lib.lateFeePerDay > 0 ? ` · pokuta ${lib.lateFeePerDay} Kč/den` : ''}
@@ -428,8 +428,8 @@ function ProfileFormModal({
       <form onSubmit={submit} className="flex flex-col gap-4 p-5 pt-2 sm:pt-5">
         <div className="flex items-center gap-3">
           <Avatar name={form.name || '?'} color={form.color} />
-          <h2 className="flex-1 text-lg font-bold text-white">{mode === 'new' ? 'Nový profil' : 'Upravit profil'}</h2>
-          <button type="button" aria-label="Zavřít" onClick={onClose} className="p-2 text-slate-400 hover:text-white rounded-full hover:bg-slate-800">
+          <h2 className="flex-1 text-lg font-bold text-slate-50">{mode === 'new' ? 'Nový profil' : 'Upravit profil'}</h2>
+          <button type="button" aria-label="Zavřít" onClick={onClose} className="p-2 text-slate-400 hover:text-slate-50 rounded-full hover:bg-slate-800">
             <X size={18} />
           </button>
         </div>
